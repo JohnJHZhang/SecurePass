@@ -1,8 +1,10 @@
-# SecurePass · macOS 本地加密账号密码管家
+# SecurePass · 跨平台本地加密账号密码管家
 
-**作者 ID：©️JohnJHZhang**
+一款同时运行在 **macOS** 与 **Windows** 上的账号密码管理软件，采用 Apple 简约风格、蓝白配色、黑色字体，自带内置加密数据库，所有敏感字段均以密文形式本地存储，不上传任何服务器。
 
-版本号：v2.0.0
+作者 ID：**©johnjhzhang**
+版本：**2.0.0（跨平台适配版）**
+
 ---
 
 ## ✨ 功能特性
@@ -26,10 +28,11 @@
 - **复制密码**按钮、**刷新密码**按钮
 
 ### 安全
-- **锁定功能**：首次使用时设置解锁密码；可随时手动锁定（标题栏按钮或快捷键 `Cmd+L`）
+- **锁定功能**：首次使用时设置解锁密码；可随时手动锁定（标题栏按钮或快捷键 `Cmd+L` / `Ctrl+L`）
 - 解锁密码通过 **PBKDF2-SHA256（12 万次迭代）** 派生主密钥，主密钥仅存在于内存
 - 可修改解锁密码（自动用新密钥重新加密全部数据）
 - 支持加密备份的导出 / 导入
+- 单实例运行，避免多开造成密码库并发写入
 
 ---
 
@@ -52,43 +55,24 @@ SM4 与 DES 的实现均已通过官方标准测试向量（KAT）验证：
 
 ---
 
-## 🚀 运行方式
+## 🖥️ 平台适配说明
 
-### 方式一：作为 macOS 原生应用运行（推荐）
-需要 Node.js 环境：
+| 项目 | macOS | Windows |
+|------|-------|---------|
+| 窗口标题栏 | `hiddenInset`，保留原生交通灯 | 系统默认标题栏 |
+| 应用菜单 | 应用菜单（关于 / 服务 / 隐藏 / 退出） | 「文件」菜单（关于 / 退出） |
+| 锁定快捷键 | `Cmd + L` | `Ctrl + L` |
+| 安装包 | `.dmg` / `.zip`，arm64 + x64 | `.exe`（NSIS）/ `.zip`，x64 |
+| 应用图标 | `icon.icns` | `icon.ico` |
+| 数据位置 | `~/Library/Application Support/SecurePass` | `%APPDATA%\SecurePass` |
 
-```bash
-cd SecurePass
-npm install          # 安装 Electron
-npm start            # 启动应用
-```
-
-### 打包为 .app / .dmg 安装包
-```bash
-npm run dist         # 产物在 dist/ 目录
-```
-
-### 方式二：浏览器中直接打开
-双击 `index.html` 即可在浏览器中体验全部功能（数据存于浏览器本地存储）。
-
-> 注：加密依赖浏览器原生 Web Crypto（AES-256），请使用 Safari / Chrome 等现代浏览器。
+> 两个平台的数据彼此独立。需要迁移密码库时，请用应用内的**加密备份导出 / 导入**功能。
 
 ---
 
-## 📁 文件结构
+> **签名提示**：当前为未签名构建。macOS 上首次打开若被 Gatekeeper 拦截，右键「打开」或执行 `xattr -cr /Applications/SecurePass.app`；Windows 上首次运行可能出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。正式分发需要 Apple Developer 证书 / Windows 代码签名证书。
 
-```
-SecurePass/
-├── index.html      # 界面结构
-├── styles.css      # Apple 简约风样式（蓝白配色）
-├── crypto.js       # 加密引擎：AES-256 / SM4 / DES + 强度检测 + 密码生成
-├── app.js          # 主程序逻辑：数据库 / 锁定 / CRUD / 生成器
-├── main.js         # Electron 主进程（macOS 原生窗口）
-├── package.json    # 应用打包配置
-└── assets/
-    ├── logo.svg    # 软件 Logo（盾牌钥匙）
-    └── icon.png    # 应用图标
-```
+> 注：加密依赖浏览器原生 Web Crypto（AES-256），请使用 Safari / Chrome 等现代浏览器。
 
 ---
 
@@ -99,17 +83,4 @@ SecurePass/
 
 ---
 
-© 2026 SecurePass  ·  作者： ©️JohnJHZhang
-
-版本号：v2.0.0
-
-<img width="1092" height="788" alt="01" src="https://github.com/user-attachments/assets/66a87bff-20dc-4420-abf3-a0ebb827fac7" />
-<img width="978" height="676" alt="02" src="https://github.com/user-attachments/assets/ceed1a6a-b1f9-4188-a3cc-5409be62b464" />
-<img width="974" height="675" alt="03" src="https://github.com/user-attachments/assets/6dddba3c-6fdc-4bef-9d3c-3eecc6496c26" />
-<img width="1136" height="808" alt="04" src="https://github.com/user-attachments/assets/404f8cd3-6010-4f00-8cab-f581e57a2f91" />
-<img width="1130" height="805" alt="05" src="https://github.com/user-attachments/assets/a325c1ca-4eae-497b-a686-c5fa22abdd21" />
-<img width="1252" height="921" alt="06" src="https://github.com/user-attachments/assets/3c407b40-5bfa-4061-836b-1ff5ddc07193" />
-<img width="1252" height="921" alt="07" src="https://github.com/user-attachments/assets/e5500665-e1cc-48cd-b890-76fe88ca19b6" />
-<img width="1252" height="921" alt="08" src="https://github.com/user-attachments/assets/a1eb6283-407a-41ce-a836-b5e916fadfce" />
-<img width="1252" height="921" alt="09" src="https://github.com/user-attachments/assets/5be8931f-ac49-47ed-9731-a2062cc22abc" />
-<img width="1313" height="1139" alt="10" src="https://github.com/user-attachments/assets/b50005dc-6952-4e03-84a0-ad004a4a7a44" />
+© 2026 SecurePass · 作者：**©johnjhzhang**
