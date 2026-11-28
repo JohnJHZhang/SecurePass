@@ -70,6 +70,8 @@ SM4 与 DES 的实现均已通过官方标准测试向量（KAT）验证：
 
 ---
 
+> **在应用程序中找到该应用，右键选择“显示简介”，勾选覆盖恶意软件保护。**
+
 > **签名提示**：当前为未签名构建。macOS 上首次打开若被 Gatekeeper 拦截，右键「打开」或执行 `xattr -cr /Applications/SecurePass.app`；Windows 上首次运行可能出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。正式分发需要 Apple Developer 证书 / Windows 代码签名证书。
 
 > 注：加密依赖浏览器原生 Web Crypto（AES-256），请使用 Safari / Chrome 等现代浏览器。
