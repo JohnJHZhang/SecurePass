@@ -1,6 +1,6 @@
 {
   "name": "securepass",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "SecurePass - 跨平台本地加密账号密码管家 (AES-256 / SM4 / DES)",
   "author": "©️JohnJHZhang",
   "license": "MIT",

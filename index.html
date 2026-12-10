@@ -71,7 +71,7 @@
         <b>&copy;JohnJHZhang</b>
         <a href="#" id="authorGithub" title="打开 GitHub 主页">GitHub: JohnJHZhang</a>
         <a href="#" id="authorSite" title="打开个人网站">johnjhzhang.com</a>
-        <span class="ver" id="sideVer">v2.2.0</span>
+        <span class="ver" id="sideVer">v2.3.0</span>
       </div>
     </div>
 
@@ -98,7 +98,26 @@
             <option value="SM4">国密 SM4</option>
             <option value="DES">DES</option>
           </select>
+          <button class="ghost-btn" id="multiBtn" title="进入多选模式，可批量移动分类或删除">&#9745; 多选</button>
         </div>
+
+        <!-- 批量操作栏（多选模式时显示） -->
+        <div class="batch-bar" id="batchBar">
+          <label class="batch-check">
+            <input type="checkbox" id="batchSelectAll">
+            <span>全选</span>
+          </label>
+          <span class="batch-count" id="batchCount">已选 0 项</span>
+          <div class="batch-actions">
+            <div class="batch-move">
+              <button class="ghost-btn" id="batchMoveBtn">&#128193; 移动到分类 &#9662;</button>
+              <div class="batch-menu" id="batchMenu"></div>
+            </div>
+            <button class="ghost-btn" id="batchDeleteBtn" style="color:#ef4444;border-color:#fecaca">&#128465; 删除所选</button>
+            <button class="ghost-btn" id="batchExitBtn">退出多选</button>
+          </div>
+        </div>
+
         <div class="vault-list" id="vaultList"></div>
       </div>
 
@@ -324,7 +343,7 @@
 
         <div class="settings-card" style="text-align:center">
           <img src="assets/logo.svg" style="width:48px;height:48px;margin-bottom:8px">
-          <h3>SecurePass <span id="aboutVer">v2.2.0</span></h3>
+          <h3>SecurePass <span id="aboutVer">v2.3.0</span></h3>
           <p style="margin:6px 0 0">macOS / Windows 本地加密密码管家<br>作者 ID：<b style="color:var(--blue)">&copy;JohnJHZhang</b></p>
           <div class="about-links">
             <a href="#" id="aboutGithub">GitHub 主页</a>

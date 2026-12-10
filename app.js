@@ -1,5 +1,5 @@
 /* =========================================================================
- * SecurePass  app.js   主程序逻辑  v2.2.0
+ * SecurePass  app.js   主程序逻辑  v2.3.0
  *   - 内置加密数据库 (localStorage 持久化)
  *   - 锁定 / 解锁 (PBKDF2 派生主密钥)
  *   - 密码库 CRUD + 密码强度检测 + 平台Logo + 同平台归并下拉
@@ -10,7 +10,7 @@
   'use strict';
   const C = window.Crypto;
   const $ = id => document.getElementById(id);
-  const APP_VERSION = 'v2.2.0';
+  const APP_VERSION = 'v2.3.0';
 
   // 平台标识：macOS 标题栏需为交通灯预留左侧空间，修复 logo 被遮挡的重叠 BUG
   (function detectPlatform() {
@@ -42,6 +42,9 @@
   let unStyle = 'nickname';
   let currentLogo = '';           // 编辑中的 logo dataURL
   let openGroups = {};            // 归并组展开状态 {platformLower:true}
+  let multiMode = false;          // 密码库多选模式
+  let selectedIds = new Set();    // 已勾选的条目 id
+  let shownEntries = [];          // 当前列表中实际展示的条目（用于全选）
 
   /* =========================================================================
    * 工具
@@ -416,8 +419,12 @@
     });
     updateCategoryCounts();
 
+    // 记录当前列表实际展示的条目，供「全选」使用
+    shownEntries = shown;
     if (shown.length === 0) {
       list.innerHTML = `<div class="empty"><img src="assets/logo.svg"><p>${entries.length === 0 ? '还没有密码条目，点击右上角「新增条目」开始' : '没有匹配的结果'}</p></div>`;
+      updateBatchBar();
+      renderBatchMenu();
       return;
     }
 
@@ -440,6 +447,9 @@
         list.appendChild(groupCard(g));
       }
     }
+
+    updateBatchBar();
+    renderBatchMenu();
   }
 
   function metaOf(r) {
@@ -454,8 +464,13 @@
   function singleCard(r) {
     const st = C.checkStrength(r.password || '');
     const card = document.createElement('div');
-    card.className = 'vault-card';
+    const on = selectedIds.has(r.id);
+    card.className = 'vault-card' + (multiMode ? ' selectable' : '') + (on ? ' selected' : '');
+    card.dataset.id = r.id;
     card.innerHTML = `
+      <div class="card-check" title="选择此条目">
+        <input type="checkbox" data-pick="${r.id}"${on ? ' checked' : ''}>
+      </div>
       <div class="vault-ico">${logoHtml(r)}</div>
       <div class="vault-main">
         <div class="t">${esc(r.platform)}<span class="algo-tag">${algoLabel(r.algo)}</span></div>
@@ -468,20 +483,26 @@
         <button class="icon-btn" data-act="edit" title="编辑">&#9998;</button>
         <button class="icon-btn danger" data-act="del" title="删除">&#128465;</button>
       </div>`;
-    card.querySelector('[data-act=copy]').onclick = () => copy(r.password || '');
-    card.querySelector('[data-act=view]').onclick = () => showPwdView(r);
-    card.querySelector('[data-act=edit]').onclick = () => openEntry(r.id);
-    card.querySelector('[data-act=del]').onclick = () => delEntry(r.id, r.platform);
+    card.querySelector('[data-act=copy]').onclick = e => { e.stopPropagation(); copy(r.password || ''); };
+    card.querySelector('[data-act=view]').onclick = e => { e.stopPropagation(); showPwdView(r); };
+    card.querySelector('[data-act=edit]').onclick = e => { e.stopPropagation(); openEntry(r.id); };
+    card.querySelector('[data-act=del]').onclick = e => { e.stopPropagation(); delEntry(r.id, r.platform); };
+    bindCardPick(card, r.id);
     return card;
   }
 
   function groupCard(g) {
     const head = g.items[0];
     const card = document.createElement('div');
-    card.className = 'vault-card grouped' + (openGroups[g.key] ? ' open' : '');
+    // 组内是否有任何一条被选中 → 组头复选框显示半选
+    const pickedCount = g.items.filter(r => selectedIds.has(r.id)).length;
+    card.className = 'vault-card grouped' + (openGroups[g.key] ? ' open' : '') + (multiMode ? ' selectable' : '');
     const childrenHtml = g.items.map(r => {
-      const st = C.checkStrength(r.password || '');
-      return `<div class="group-child" data-id="${r.id}">
+      const on = selectedIds.has(r.id);
+      return `<div class="group-child${on ? ' selected' : ''}" data-id="${r.id}">
+        <div class="card-check" title="选择此条目">
+          <input type="checkbox" data-pick="${r.id}"${on ? ' checked' : ''}>
+        </div>
         <div class="vault-ico" style="width:32px;height:32px;flex:0 0 32px;font-size:14px;border-radius:9px">${logoHtml(r)}</div>
         <div class="cc-main">
           <div class="cc-t">${esc(r.account || r.email || '（无账号）')} <span class="algo-tag">${algoLabel(r.algo)}</span></div>
@@ -496,6 +517,9 @@
       </div>`;
     }).join('');
     card.innerHTML = `
+      <div class="card-check" title="选择该平台全部账号">
+        <input type="checkbox" data-pick-group="${esc(g.key)}"${pickedCount === g.items.length && pickedCount > 0 ? ' checked' : ''}>
+      </div>
       <div class="vault-ico">${logoHtml(head)}</div>
       <div class="vault-main">
         <div class="t">${esc(head.platform)}<span class="group-badge">${g.items.length} 个账号</span></div>
@@ -504,13 +528,26 @@
       <div class="group-toggle"><span>展开</span><span class="chev">&#9662;</span></div>
       <div class="group-children">${childrenHtml}</div>`;
 
+    // 组头复选框半选状态
+    const groupBox = card.querySelector('[data-pick-group]');
+    if (groupBox) {
+      groupBox.indeterminate = pickedCount > 0 && pickedCount < g.items.length;
+      groupBox.onclick = e => {
+        e.stopPropagation();
+        const target = !(pickedCount === g.items.length);
+        g.items.forEach(r => target ? selectedIds.add(r.id) : selectedIds.delete(r.id));
+        renderVault();
+        updateBatchBar();
+      };
+    }
+
     const toggle = () => {
       card.classList.toggle('open');
       openGroups[g.key] = card.classList.contains('open');
       card.querySelector('.group-toggle span').textContent = openGroups[g.key] ? '收起' : '展开';
     };
-    card.querySelector('.group-toggle').onclick = toggle;
-    card.querySelector('.vault-main').onclick = toggle;
+    card.querySelector('.group-toggle').onclick = e => { e.stopPropagation(); toggle(); };
+    card.querySelector('.vault-main').onclick = e => { e.stopPropagation(); toggle(); };
 
     card.querySelectorAll('.group-child').forEach(ch => {
       const id = ch.getAttribute('data-id');
@@ -519,8 +556,142 @@
       ch.querySelector('[data-cact=view]').onclick = e => { e.stopPropagation(); showPwdView(r); };
       ch.querySelector('[data-cact=edit]').onclick = e => { e.stopPropagation(); openEntry(r.id); };
       ch.querySelector('[data-cact=del]').onclick = e => { e.stopPropagation(); delEntry(r.id, r.platform); };
+      bindCardPick(ch, r.id);
     });
     return card;
+  }
+
+  /* ---------------- 多选：卡片选择绑定 ---------------- */
+  function bindCardPick(card, id) {
+    const box = card.querySelector(`[data-pick="${id}"]`);
+    if (!box) return;
+    // 复选框：直接切换，阻止冒泡避免与卡片点击重复处理
+    box.onclick = e => { e.stopPropagation(); togglePick(id, box.checked); };
+    // 复选框外层区域（点击小方块外围也能选中）
+    const wrap = box.closest('.card-check');
+    if (wrap) wrap.onclick = e => {
+      e.stopPropagation();
+      if (e.target === box) return;      // 点到 input 本身交给 box.onclick
+      togglePick(id, !selectedIds.has(id));
+    };
+    // 多选模式下点击卡片空白处也可切换选中
+    card.addEventListener('click', e => {
+      if (!multiMode) return;
+      if (e.target.closest('button, .card-check, input')) return;  // 交给各自处理器
+      togglePick(id, !selectedIds.has(id));
+    });
+  }
+
+  function togglePick(id, on) {
+    if (on) selectedIds.add(id); else selectedIds.delete(id);
+    // 就地更新视觉状态，避免整表重绘导致滚动位置跳动
+    document.querySelectorAll(`[data-pick="${id}"]`).forEach(b => {
+      b.checked = on;
+      const wrap = b.closest('.group-child') || b.closest('.vault-card');
+      if (wrap) wrap.classList.toggle('selected', on);
+    });
+    syncGroupHeadBoxes();
+    updateBatchBar();
+  }
+
+  // 同步「平台归并组」组头复选框的选中/半选状态
+  function syncGroupHeadBoxes() {
+    document.querySelectorAll('[data-pick-group]').forEach(gb => {
+      const card = gb.closest('.vault-card');
+      if (!card) return;
+      const boxes = [...card.querySelectorAll('.group-child [data-pick]')];
+      if (!boxes.length) return;
+      const total = boxes.length;
+      const on = boxes.filter(b => b.checked).length;
+      gb.checked = on === total && total > 0;
+      gb.indeterminate = on > 0 && on < total;
+      card.classList.toggle('selected', on === total && total > 0);
+    });
+  }
+
+  function updateBatchBar() {
+    const bar = $('batchBar');
+    if (!bar) return;
+    bar.classList.toggle('show', multiMode);
+    $('multiBtn').classList.toggle('active', multiMode);
+    $('multiBtn').innerHTML = multiMode ? '&#10005; 取消多选' : '&#9745; 多选';
+
+    const total = shownEntries.length;
+    const picked = shownEntries.filter(r => selectedIds.has(r.id)).length;
+    $('batchCount').textContent = `已选 ${picked} / ${total} 项`;
+
+    const all = $('batchSelectAll');
+    all.checked = total > 0 && picked === total;
+    all.indeterminate = picked > 0 && picked < total;
+    all.disabled = total === 0;
+
+    $('batchMoveBtn').disabled = picked === 0;
+    $('batchDeleteBtn').disabled = picked === 0;
+  }
+
+  /* ---------------- 多选：批量移动分类 ---------------- */
+  function renderBatchMenu() {
+    const menu = $('batchMenu');
+    if (!menu) return;
+    const opts = [
+      { id: 'uncategorized', name: '未分类条目', icon: '&#128193;' },
+      { id: 'company', name: '公司', icon: '&#127970;' },
+      { id: 'personal', name: '个人', icon: '&#127968;' }
+    ].concat(categories.map(c => ({ id: c.id, name: c.name, icon: '&#127991;' })));
+    menu.innerHTML = opts.map(o =>
+      `<div class="batch-menu-item" data-to="${esc(o.id)}"><span>${o.icon}</span>${esc(o.name)}</div>`
+    ).join('') + `<div class="batch-menu-item new" data-new="1"><span>&#43;</span>新建分类并移入</div>`;
+
+    menu.querySelectorAll('[data-to]').forEach(it => {
+      it.onclick = () => batchMove(it.dataset.to);
+    });
+    const nb = menu.querySelector('[data-new]');
+    if (nb) nb.onclick = () => {
+      menu.classList.remove('show');
+      const c = addCategory(false);
+      if (c) batchMove(c.id);
+    };
+  }
+
+  function batchMove(toCat) {
+    const ids = [...selectedIds];
+    if (ids.length === 0) { toast('请先选择条目'); return; }
+    let moved = 0;
+    entries.forEach(e => {
+      if (!ids.includes(e.id)) return;
+      // 移到未分类时删除 category 字段（视为未分类）
+      if (toCat === 'uncategorized') delete e.category;
+      else e.category = toCat;
+      moved++;
+    });
+    saveDB();
+    selectedIds.clear();
+    $('batchMenu').classList.remove('show');
+    renderCategoryMenu();
+    renderVault();
+    updateBatchBar();
+    toast(`已将 ${moved} 项移至「${catName(toCat)}」`);
+  }
+
+  function batchDelete() {
+    const ids = [...selectedIds];
+    if (ids.length === 0) { toast('请先选择条目'); return; }
+    if (!confirm(`确定删除选中的 ${ids.length} 个条目？此操作不可恢复。`)) return;
+    entries = entries.filter(e => !ids.includes(e.id));
+    saveDB();
+    selectedIds.clear();
+    renderCategoryMenu();
+    renderVault();
+    updateBatchBar();
+    toast(`已删除 ${ids.length} 个条目`);
+  }
+
+  function setMultiMode(on) {
+    multiMode = on;
+    if (!on) selectedIds.clear();
+    renderVault();
+    updateBatchBar();
+    if (on) toast('多选模式：点击卡片选择条目');
   }
 
   /* ---------------- 密码详情 ---------------- */
@@ -601,6 +772,8 @@
     $('f_password').type = 'password';
     $('f_pwdEye').classList.remove('on');
     $('f_pwdEye').title = '显示 / 隐藏';
+    // 每次打开都清空粘贴面板，绝不复用上次内容（修复粘贴缓存 BUG）
+    resetPastePanel('f');
     refreshCategoryOptions();
     if (id) {
       const e = entries.find(x => x.id === id);
@@ -745,7 +918,7 @@
       ['l_platform','l_apikey','l_token','l_code','l_expire','l_note'].forEach(k => $(k).value = '');
       $('l_algo').value = cfg.defaultAlgo;
     }
-    if ($('l_pasteText')) { $('l_pasteText').value = ''; $('l_pasteBody').style.display = 'none'; $('l_pasteToggle').textContent = '展开 ▾'; $('l_pasteHint').textContent = '支持「字段：值」、key=value、日期自动识别'; }
+    resetPastePanel('l');
     $('licModal').classList.add('show');
     setTimeout(() => $('l_platform').focus(), 100);
   }
@@ -835,7 +1008,7 @@
       ['x_name','x_phone','x_region','x_address','x_tag','x_note'].forEach(k => $(k).value = '');
       $('x_algo').value = cfg.defaultAlgo;
     }
-    if ($('x_pasteText')) { $('x_pasteText').value = ''; $('x_pasteBody').style.display = 'none'; $('x_pasteToggle').textContent = '展开 ▾'; $('x_pasteHint').textContent = '支持「字段：值」、key=value、地址自动识别'; }
+    resetPastePanel('x');
     $('expModal').classList.add('show');
     setTimeout(() => $('x_name').focus(), 100);
   }
@@ -1107,15 +1280,47 @@
   // 常见子域前缀，识别平台时应剥离
   const SUBDOMAIN_PREFIX = /^(accounts|login|auth|signin|sign-in|www|mail|my|secure|sso|id|passport|member|user)\./i;
 
+  // 反域名式应用包名判定：真实域名不会以 com./org./net./io./cn. 开头，
+  // 这类串（如 com.tencent.mm）无法作为网址访问，取图标时应直接跳过
+  const REVERSE_DOMAIN_PKG = /^(com|org|net|io|cn|me|edu|gov|de|fr|uk|jp|tw|hk)\.[a-z0-9_]+(\.[a-z0-9_]+)+$/i;
+  function isReverseDomainPackage(s) {
+    return REVERSE_DOMAIN_PKG.test(String(s || '').trim());
+  }
+
+  // 已知 Android/iOS 应用包名 → 品牌名（优先精确匹配，避免末段歧义）
+  const PKG_BRAND = {
+    'com.tencent.mm': '微信',
+    'com.tencent.mobileqq': 'QQ',
+    'com.tencent.wework': '企业微信',
+    'org.telegram.messenger': 'Telegram',
+    'com.whatsapp': 'WhatsApp',
+    'com.alibaba.android.rimet': '钉钉',
+    'com.ss.android.lark': '飞书',
+    'com.taobao.taobao': '淘宝',
+    'com.eg.android.alipaygphone': '支付宝',
+    'com.sina.weibo': '微博',
+    'tv.danmaku.bili': '哔哩哔哩',
+    'com.ss.android.ugc.aweme': '抖音',
+    'com.xingin.xhs': '小红书',
+    'com.jingdong.app.mall': '京东',
+    'com.netease.mail': '网易',
+    'com.google.android.gm': 'Gmail',
+    'com.github.android': 'GitHub',
+    'com.microsoft.office.outlook': 'Microsoft'
+  };
+
   // 从 URL / 域名 / Android 包名 推导可读平台名
   function platformFromUrl(u) {
     const s = String(u || '').trim();
     if (!s) return '';
 
-    // 0) 先识别 Android 应用包名：com.tencent.mm / org.telegram.messenger
-    //    特征是以 com./org./net./io./cn./me. 开头且至少 3 段（真实域名不会以 com. 打头）
-    if (/^(com|org|net|io|cn|me|edu|gov)\.[a-z0-9_]+(\.[a-z0-9_]+)+$/i.test(s)) {
-      const seg = s.split('.').filter(Boolean).map(x => x.toLowerCase());
+    // 0) 先识别 Android/iOS 应用包名：com.tencent.mm / org.telegram.messenger
+    //    特征是以 com./org./net./io./cn. 等开头且至少 3 段（真实域名不会以 com. 打头）
+    if (isReverseDomainPackage(s)) {
+      const pkg = s.toLowerCase();
+      // 精确包名表优先（com.tencent.mm 应识别为「微信」而非「腾讯」）
+      if (PKG_BRAND[pkg]) return PKG_BRAND[pkg];
+      const seg = pkg.split('.').filter(Boolean);
       // 从后往前找第一个能命中品牌表的分段（tencent、telegram 都能命中）
       for (let i = seg.length - 1; i >= 1; i--) {
         if (BRAND_NAME[seg[i]]) return BRAND_NAME[seg[i]];
@@ -1184,18 +1389,57 @@
     const category = $('csvCategory').value || 'uncategorized';
     const algo = cfg.defaultAlgo;
     let added = 0, skippedDup = 0, skippedEmpty = 0;
+    let logoOk = 0, logoSkip = 0;
 
+    // 同一域名在一次导入中只请求一次图标，显著加快批量导入
+    const logoCache = new Map();   // host -> dataURL | ''
+    const canFetchIcon = !!(window.spAPI && window.spAPI.fetchFavicon);
+
+    const btn = $('csvImportBtn');
+    const oldBtnText = btn.textContent;
+    const updateProgress = (cur, total) => {
+      btn.textContent = `⏳ 正在导入 ${cur}/${total}…`;
+    };
+
+    // 先筛出有效记录，便于显示进度
+    const validRows = [];
     for (let i = 1; i < rows.length; i++) {
       const r = rows[i];
       const pwd = get(r, 'password');
-      const account = get(r, 'account');
       const rawPlatform = get(r, 'platform');
       const platform = platformFromUrl(rawPlatform);
-
       if (!pwd || !platform) { skippedEmpty++; continue; }
+      validRows.push({ r, pwd, account: get(r, 'account'), rawPlatform, platform });
+    }
+
+    btn.disabled = true;
+    if (canFetchIcon) updateProgress(0, validRows.length);
+
+    for (let idx = 0; idx < validRows.length; idx++) {
+      const { r, pwd, account, rawPlatform, platform } = validRows[idx];
       const key = platKey(platform) + '\u0000' + account.toLowerCase();
       if (existKey.has(key)) { skippedDup++; continue; }
       existKey.add(key);
+
+      // 按 url 字段检索图标：命中则保存，未命中则跳过（保持字母占位）
+      let logo = '';
+      if (canFetchIcon) {
+        const host = resolveIconHost(rawPlatform, platform);
+        if (host) {
+          if (logoCache.has(host)) {
+            logo = logoCache.get(host);
+          } else {
+            try {
+              logo = (await window.spAPI.fetchFavicon(host)) || '';
+            } catch { logo = ''; }
+            logoCache.set(host, logo);
+          }
+          if (logo) logoOk++; else logoSkip++;
+        } else {
+          logoSkip++;   // 无法推导域名的记录，视为无图标可拉取
+        }
+        updateProgress(idx + 1, validRows.length);
+      }
 
       const raw = {
         id: 'e_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
@@ -1206,17 +1450,21 @@
         phone: '',
         note: get(r, 'note') || (rawPlatform && rawPlatform !== platform ? '来源：' + rawPlatform : '')
       };
-      const enc = await encGeneric(raw, F_PWD, algo, { logo: '', category });
+      const enc = await encGeneric(raw, F_PWD, algo, { logo, category });
       enc.strength = C.checkStrength(pwd);
       entries.push(enc);
       added++;
     }
+
+    btn.disabled = false;
+    btn.textContent = oldBtnText;
 
     if (added > 0) { saveDB(); renderCategoryMenu(); renderVault(); }
 
     const parts = [`成功导入 ${added} 条`];
     if (skippedDup) parts.push(`跳过重复 ${skippedDup} 条`);
     if (skippedEmpty) parts.push(`跳过无效 ${skippedEmpty} 条`);
+    if (canFetchIcon) parts.push(`图标命中 ${logoOk} 个 / 未找到 ${logoSkip} 个`);
     $('csvHint').textContent = parts.join(' · ');
     alert('浏览器密码导入完成\n\n' + parts.join('\n') +
       (added ? `\n\n已归入「${catName(category)}」，可在密码库中查看。` : ''));
@@ -1418,17 +1666,52 @@
     return filled;
   }
 
+  /**
+   * 彻底重置一个智能粘贴面板（清空内容、收起、恢复提示文案）
+   * @param {string} prefix  'f' | 'l' | 'x'
+   */
+  const PASTE_PANEL_DEFAULT_HINT = {
+    f: '支持「字段：值」、key=value、邮箱/手机号自动识别',
+    l: '支持「字段：值」、key=value、日期自动识别',
+    x: '支持「字段：值」、key=value、地址自动识别'
+  };
+  function resetPastePanel(prefix) {
+    const ta = $(prefix + '_pasteText');
+    const body = $(prefix + '_pasteBody');
+    const toggle = $(prefix + '_pasteToggle');
+    const hint = $(prefix + '_pasteHint');
+    if (ta) ta.value = '';
+    if (body) body.style.display = 'none';
+    if (toggle) toggle.textContent = '展开 ▾';
+    if (hint) hint.textContent = PASTE_PANEL_DEFAULT_HINT[prefix] || '';
+  }
+
+  /**
+   * 识别成功后的收尾：清空粘贴框并收起面板，绝不保留上次内容
+   * （修复「识别后内容残留、下次打开弹窗仍是旧文本」的缓存 BUG）
+   */
+  function clearPasteAfterParse(prefix) {
+    const ta = $(prefix + '_pasteText');
+    const body = $(prefix + '_pasteBody');
+    const toggle = $(prefix + '_pasteToggle');
+    if (ta) ta.value = '';
+    if (body) body.style.display = 'none';
+    if (toggle) toggle.textContent = '展开 ▾';
+  }
+
   function applySmartPaste() {
     const text = $('f_pasteText').value.trim();
     if (!text) { toast('请先粘贴内容'); return; }
     const r = parseSmartPaste(text);
-    fillPasteResult(r, 'f_', ['platform','account','password','email','phone','note'], $('f_pasteHint'), rr => {
+    const filled = fillPasteResult(r, 'f_', ['platform','account','password','email','phone','note'], $('f_pasteHint'), rr => {
       updateFieldStrength();
       if (rr.platform) {
         setLogoPreview('', rr.platform.trim().charAt(0).toUpperCase());
         autoFetchIcon(rr.platform); // 有平台名时自动尝试拉取图标
       }
     });
+    // 识别后无论是否填充成功，都清空粘贴内容（已识别的无需保留）
+    if (filled > 0) clearPasteAfterParse('f');
   }
 
   /* ---------------- 许可证智能粘贴 ---------------- */
@@ -1438,7 +1721,8 @@
     const r = parseWithAlias(text, PASTE_ALIAS_LIC, {
       blankFields: ['platform','apikey','token','code','expire','note']
     });
-    fillPasteResult(r, 'l_', ['platform','apikey','token','code','expire','note'], $('l_pasteHint'));
+    const filled = fillPasteResult(r, 'l_', ['platform','apikey','token','code','expire','note'], $('l_pasteHint'));
+    if (filled > 0) clearPasteAfterParse('l');
   }
 
   /* ---------------- 收件人智能粘贴 ---------------- */
@@ -1448,7 +1732,8 @@
     const r = parseWithAlias(text, PASTE_ALIAS_EXP, {
       blankFields: ['name','phone','region','address','tag','note']
     });
-    fillPasteResult(r, 'x_', ['name','phone','region','address','tag','note'], $('x_pasteHint'));
+    const filled = fillPasteResult(r, 'x_', ['name','phone','region','address','tag','note'], $('x_pasteHint'));
+    if (filled > 0) clearPasteAfterParse('x');
   }
 
   /* ---------------- 智能粘贴面板展开/收起 ---------------- */
@@ -1469,28 +1754,71 @@
   // 常见平台名 → 域名映射（无映射时用名称拼 .com 兜底）
   const PLATFORM_DOMAIN = {
     'github': 'github.com', 'google': 'google.com', 'gmail': 'gmail.com', 'baidu': 'baidu.com',
-    'taobao': 'taobao.com', 'jd': 'jd.com', '京东': 'jd.com', '微信': 'weixin.qq.com',
-    'wechat': 'weixin.qq.com', 'qq': 'qq.com', '微博': 'weibo.com', 'weibo': 'weibo.com',
-    'bilibili': 'bilibili.com', 'b站': 'bilibili.com', '网易': '163.com', '163': '163.com',
-    '腾讯': 'tencent.com', '阿里': 'alibaba.com', '支付宝': 'alipay.com', 'alipay': 'alipay.com',
+    'taobao': 'taobao.com', '淘宝': 'taobao.com', 'jd': 'jd.com', '京东': 'jd.com',
+    '微信': 'weixin.qq.com', 'wechat': 'weixin.qq.com', 'weixin': 'weixin.qq.com',
+    'qq': 'qq.com', '微博': 'weibo.com', 'weibo': 'weibo.com',
+    'bilibili': 'bilibili.com', 'b站': 'bilibili.com', '哔哩哔哩': 'bilibili.com',
+    '网易': '163.com', '163': '163.com', 'netease': '163.com',
+    '腾讯': 'tencent.com', 'tencent': 'tencent.com', '阿里云': 'aliyun.com', 'aliyun': 'aliyun.com',
+    '阿里': 'alibaba.com', '阿里巴巴': 'alibaba.com', 'alibaba': 'alibaba.com',
+    '支付宝': 'alipay.com', 'alipay': 'alipay.com',
     'apple': 'apple.com', '苹果': 'apple.com', 'microsoft': 'microsoft.com', '微软': 'microsoft.com',
     'amazon': 'amazon.com', 'netflix': 'netflix.com', 'openai': 'openai.com', 'chatgpt': 'openai.com',
     'facebook': 'facebook.com', 'twitter': 'twitter.com', 'x': 'x.com', 'instagram': 'instagram.com',
     'youtube': 'youtube.com', 'spotify': 'spotify.com', 'steam': 'store.steampowered.com',
-    '知乎': 'zhihu.com', 'zhihu': 'zhihu.com', '抖音': 'douyin.com', '小红书': 'xiaohongshu.com',
-    '钉钉': 'dingtalk.com', '飞书': 'feishu.cn', 'notion': 'notion.so', 'figma': 'figma.com',
-    'slack': 'slack.com', 'dropbox': 'dropbox.com', 'icloud': 'icloud.com'
+    '知乎': 'zhihu.com', 'zhihu': 'zhihu.com', '抖音': 'douyin.com', 'douyin': 'douyin.com',
+    '小红书': 'xiaohongshu.com', 'xiaohongshu': 'xiaohongshu.com',
+    '钉钉': 'dingtalk.com', 'dingtalk': 'dingtalk.com', '飞书': 'feishu.cn', 'feishu': 'feishu.cn',
+    'notion': 'notion.so', 'figma': 'figma.com', 'slack': 'slack.com', 'dropbox': 'dropbox.com',
+    'icloud': 'icloud.com', '小米': 'xiaomi.com', 'xiaomi': 'xiaomi.com',
+    '携程': 'ctrip.com', 'ctrip': 'ctrip.com', '美团': 'meituan.com', 'meituan': 'meituan.com',
+    '拼多多': 'pinduoduo.com', 'pinduoduo': 'pinduoduo.com', '爱奇艺': 'iqiyi.com', 'iqiyi': 'iqiyi.com',
+    '优酷': 'youku.com', 'youku': 'youku.com', 'telegram': 'telegram.org', 'whatsapp': 'whatsapp.com',
+    'discord': 'discord.com', 'linkedin': 'linkedin.com', 'adobe': 'adobe.com', 'paypal': 'paypal.com'
   };
   function guessDomain(platform) {
     let p = String(platform || '').trim().toLowerCase();
     p = p.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0].split('?')[0];
     if (!p) return '';
     if (PLATFORM_DOMAIN[p]) return PLATFORM_DOMAIN[p];
+    if (isReverseDomainPackage(p)) return '';          // 应用包名不是可访问域名
     if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(p)) return p; // 已是域名
     // 中文名尝试常见后缀
     if (/[\u4e00-\u9fa5]/.test(p)) return ''; // 中文未映射，放弃
     return p + '.com';
   }
+  // 从 URL / 域名 提取真实的 hostname（用于请求 favicon，不能用品牌名）
+  function hostFromUrl(u) {
+    const s = String(u || '').trim();
+    if (!s) return '';
+    // 反域名式应用包名（如 Android 的 com.tencent.mm）不是可访问域名，直接跳过
+    if (isReverseDomainPackage(s)) return '';
+    // 纯域名直接返回
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(s) && /\.[a-z]{2,}$/i.test(s)) {
+      return s.replace(/^www\./i, '').toLowerCase();
+    }
+    const m = s.match(/^(?:https?:\/\/)?([^\/\s?#]+)/i);
+    if (!m) return '';
+    const host = m[1].replace(/:\d+$/, '').replace(/^www\./i, '').toLowerCase();
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host) || !/\.[a-z]{2,}$/i.test(host)) return '';
+    return host;
+  }
+
+  // 解析一条记录可用于拉取图标的域名：
+  // 1) url/域名 字段优先，能直接取到 host 就用它
+  // 2) 若 url 是应用包名（com.tencent.mm）→ 仅当平台名在已知域名表中命中时才兜底，
+  //    避免为未知包名去请求一个猜出来的域名
+  // 3) 其他情况按平台名常规兜底
+  function resolveIconHost(rawPlatform, platform) {
+    const h = hostFromUrl(rawPlatform);
+    if (h) return h;
+    const nameKey = String(platform || '').trim().toLowerCase();
+    if (isReverseDomainPackage(rawPlatform)) {
+      return PLATFORM_DOMAIN[nameKey] ? guessDomain(platform) : '';
+    }
+    return guessDomain(platform);
+  }
+
   async function autoFetchIcon(platform) {
     if (!window.spAPI || !window.spAPI.fetchFavicon) { toast('图标服务不可用'); return; }
     const domain = guessDomain(platform);
@@ -1554,6 +1882,34 @@
 
     $('addCatBtn').onclick = addCategory;
 
+    /* ---------------- 密码库多选与批量操作 ---------------- */
+    $('multiBtn').onclick = () => setMultiMode(!multiMode);
+    $('batchExitBtn').onclick = () => setMultiMode(false);
+
+    $('batchSelectAll').onchange = e => {
+      const on = e.target.checked;
+      if (on) shownEntries.forEach(r => selectedIds.add(r.id));
+      else selectedIds.clear();
+      renderVault();
+    };
+
+    // 批量移动分类：点击展开菜单
+    $('batchMoveBtn').onclick = e => {
+      e.stopPropagation();
+      const menu = $('batchMenu');
+      renderBatchMenu();
+      menu.classList.toggle('show');
+    };
+    // 点击空白处收起批量菜单
+    document.addEventListener('click', e => {
+      const menu = $('batchMenu');
+      if (!menu || !menu.classList.contains('show')) return;
+      if (e.target.closest('.batch-move')) return;
+      menu.classList.remove('show');
+    });
+
+    $('batchDeleteBtn').onclick = batchDelete;
+
     // 作者链接（用系统浏览器打开）
     const openLink = url => {
       if (window.spAPI && window.spAPI.openExternal) window.spAPI.openExternal(url);
@@ -1573,7 +1929,7 @@
     $('algoFilter').onchange = renderVault;
 
     // 密码条目弹窗 + Logo
-    $('entryCancel').onclick = () => $('entryModal').classList.remove('show');
+    $('entryCancel').onclick = () => { $('entryModal').classList.remove('show'); resetPastePanel('f'); };
     $('entrySave').onclick = saveEntry;
     $('f_password').oninput = updateFieldStrength;
     $('f_platform').oninput = () => { if (!currentLogo) setLogoPreview('', ($('f_platform').value.trim().charAt(0) || '?').toUpperCase()); };
@@ -1586,13 +1942,13 @@
       $('f_pasteToggle').textContent = open ? '展开 ▾' : '收起 ▴';
     };
     $('f_pasteParse').onclick = applySmartPaste;
-    $('f_pasteClear').onclick = () => { $('f_pasteText').value = ''; $('f_pasteHint').textContent = '支持「字段：值」、key=value、邮箱/手机号自动识别'; };
+    $('f_pasteClear').onclick = () => resetPastePanel('f');
     bindPastePanel('l_pasteToggle', 'l_pasteBody');
     $('l_pasteParse').onclick = applyPasteLic;
-    $('l_pasteClear').onclick = () => { $('l_pasteText').value = ''; $('l_pasteHint').textContent = '支持「字段：值」、key=value、日期自动识别'; };
+    $('l_pasteClear').onclick = () => resetPastePanel('l');
     bindPastePanel('x_pasteToggle', 'x_pasteBody');
     $('x_pasteParse').onclick = applyPasteExp;
-    $('x_pasteClear').onclick = () => { $('x_pasteText').value = ''; $('x_pasteHint').textContent = '支持「字段：值」、key=value、地址自动识别'; };
+    $('x_pasteClear').onclick = () => resetPastePanel('x');
 
     // 自动拉取图标
     $('f_fetchIcon').onclick = () => {
@@ -1640,19 +1996,26 @@
     // 许可证
     $('addLicBtn').onclick = () => openLic(null);
     $('licSearch').oninput = renderLicenses;
-    $('licCancel').onclick = () => $('licModal').classList.remove('show');
+    $('licCancel').onclick = () => { $('licModal').classList.remove('show'); resetPastePanel('l'); };
     $('licSave').onclick = saveLic2;
     document.querySelectorAll('[data-copyfield]').forEach(b => b.onclick = () => copy($(b.getAttribute('data-copyfield')).value));
 
     // 快递
     $('addExpBtn').onclick = () => openExp(null);
     $('expSearch').oninput = renderExpresses;
-    $('expCancel').onclick = () => $('expModal').classList.remove('show');
+    $('expCancel').onclick = () => { $('expModal').classList.remove('show'); resetPastePanel('x'); };
     $('expSave').onclick = saveExp2;
 
     // 查看弹窗
     $('viewClose').onclick = () => $('viewModal').classList.remove('show');
-    document.querySelectorAll('.modal-mask').forEach(m => m.onclick = e => { if (e.target === m) m.classList.remove('show'); });
+    // 点击遮罩关闭弹窗时同样清空粘贴面板
+    document.querySelectorAll('.modal-mask').forEach(m => m.onclick = e => {
+      if (e.target !== m) return;
+      m.classList.remove('show');
+      if (m.id === 'entryModal') resetPastePanel('f');
+      if (m.id === 'licModal') resetPastePanel('l');
+      if (m.id === 'expModal') resetPastePanel('x');
+    });
 
     // 密码生成器
     document.querySelectorAll('[data-type]').forEach(t => t.onclick = () => setGenType(t.dataset.type));

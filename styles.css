@@ -384,6 +384,64 @@ body.platform-win .titlebar{height:44px;flex-basis:44px}
 .group-child .cc-main .cc-t{font-size:13.5px;font-weight:600}
 .group-child .cc-main .cc-m{font-size:12px;color:var(--text-sub);margin-top:2px;display:flex;gap:12px;flex-wrap:wrap}
 .group-child .vault-actions .icon-btn{width:30px;height:30px;font-size:13px}
+
+/* ============ 密码库多选与批量操作 ============ */
+#multiBtn.active{background:var(--blue);color:#fff;border-color:var(--blue)}
+#multiBtn.active:hover{background:#0f57c4;color:#fff}
+
+/* 复选框：默认隐藏，多选模式显示 */
+.card-check{
+  display:none;align-items:center;justify-content:center;flex:0 0 22px;
+  cursor:pointer;margin-right:-4px;
+}
+.card-check input{
+  width:17px;height:17px;margin:0;cursor:pointer;accent-color:var(--blue);
+}
+.vault-card.selectable .card-check,
+.vault-card.selectable .group-child .card-check{display:flex}
+/* 组内子条目始终跟随父卡片的多选状态 */
+.group-child .card-check{display:none}
+.vault-card.selectable .group-child .card-check{display:flex}
+
+/* 选中态 */
+.vault-card.selected{
+  border-color:var(--blue);background:linear-gradient(0deg,rgba(47,116,208,.055),rgba(47,116,208,.055)),var(--white);
+  box-shadow:0 0 0 1.5px rgba(47,116,208,.28),var(--shadow);
+}
+.group-child.selected{background:rgba(47,116,208,.13);box-shadow:inset 0 0 0 1.5px rgba(47,116,208,.35)}
+/* 多选模式下卡片指针 */
+.vault-card.selectable{cursor:pointer}
+
+/* 批量操作栏 */
+.batch-bar{
+  display:none;align-items:center;gap:14px;flex-wrap:wrap;
+  background:var(--white);border:1.5px solid var(--blue-light);border-radius:12px;
+  padding:11px 16px;margin-bottom:14px;box-shadow:var(--shadow);
+}
+.batch-bar.show{display:flex}
+.batch-check{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;cursor:pointer;user-select:none}
+.batch-check input{width:16px;height:16px;margin:0;cursor:pointer;accent-color:var(--blue)}
+.batch-count{font-size:12.5px;color:var(--blue);font-weight:600;background:var(--blue-softer);padding:4px 10px;border-radius:99px}
+.batch-actions{display:flex;align-items:center;gap:9px;margin-left:auto;flex-wrap:wrap}
+.batch-actions .ghost-btn{padding:8px 13px;font-size:12.5px}
+.batch-actions .ghost-btn:disabled{opacity:.42;cursor:not-allowed}
+.batch-actions .ghost-btn:disabled:hover{border-color:var(--line);color:var(--text)}
+
+/* 批量移动分类的下拉菜单 */
+.batch-move{position:relative}
+.batch-menu{
+  display:none;position:absolute;top:calc(100% + 6px);right:0;z-index:60;
+  background:var(--white);border:1px solid var(--line);border-radius:11px;
+  box-shadow:var(--shadow-lg);padding:6px;min-width:190px;max-height:280px;overflow-y:auto;
+}
+.batch-menu.show{display:block}
+.batch-menu-item{
+  display:flex;align-items:center;gap:9px;padding:8px 11px;border-radius:8px;
+  font-size:13px;cursor:pointer;transition:.13s;white-space:nowrap;
+}
+.batch-menu-item:hover{background:var(--blue-softer);color:var(--blue)}
+.batch-menu-item.new{border-top:1px solid var(--line);margin-top:4px;padding-top:10px;color:var(--blue);font-weight:600}
+.batch-menu-item span{width:16px;text-align:center;flex:0 0 16px}
 .chev{transition:.2s;display:inline-block}
 .vault-card.grouped.open .chev{transform:rotate(180deg)}
 
