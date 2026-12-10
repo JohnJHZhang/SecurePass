@@ -1,6 +1,7 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, shell, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, ipcMain } = require('electron');
+const https = require('https');
 const path = require('path');
 
 const IS_MAC = process.platform === 'darwin';
@@ -18,10 +19,13 @@ function createWindow() {
     backgroundColor: '#f3f7fd',
     // macOS 保留原生交通灯 + 内嵌标题栏；Windows 用系统默认标题栏
     titleBarStyle: IS_MAC ? 'hiddenInset' : 'default',
+    // 交通灯固定在左上，渲染层为它预留空间，避免压住 logo/品牌文字
+    ...(IS_MAC ? { trafficLightPosition: { x: 16, y: 16 } } : {}),
     icon: IS_WIN
       ? path.join(__dirname, 'assets', 'icon.ico')
       : path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false
@@ -39,6 +43,64 @@ function createWindow() {
   });
 }
 
+/* ================= IPC ================= */
+
+// 用系统默认浏览器打开外链（作者主页等）
+ipcMain.handle('shell:openExternal', async (_e, url) => {
+  try {
+    if (/^https?:\/\//i.test(url || '')) await shell.openExternal(url);
+    return true;
+  } catch { return false; }
+});
+
+ipcMain.handle('app:platform', () => process.platform);
+
+// 自动拉取平台图标：优先 duckduckgo favicon 服务，失败回退站点 /favicon.ico
+// 只按域名请求公开图标，不上传任何用户数据
+function fetchBinary(url, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirects > 3) return reject(new Error('too many redirects'));
+    const req = https.get(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (SecurePass Desktop)', 'Accept': 'image/*,*/*' },
+      timeout: 6000
+    }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        const next = new URL(res.headers.location, url).toString();
+        return fetchBinary(next, redirects + 1).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({ buffer: Buffer.concat(chunks), type: res.headers['content-type'] || '' }));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+  });
+}
+
+ipcMain.handle('favicon:fetch', async (_e, domain) => {
+  const d = String(domain || '').trim().toLowerCase();
+  if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(d)) return '';
+  const candidates = [
+    `https://icons.duckduckgo.com/ip3/${d}.ico`,
+    `https://${d}/favicon.ico`
+  ];
+  for (const url of candidates) {
+    try {
+      const { buffer, type } = await fetchBinary(url);
+      if (!buffer.length || buffer.length > 2 * 1024 * 1024) continue;
+      // 简单过滤 HTML 错误页
+      const head = buffer.slice(0, 16).toString('utf8').toLowerCase();
+      if (head.includes('<html') || head.includes('<!doctype')) continue;
+      let mime = type.split(';')[0].trim();
+      if (!mime.startsWith('image/')) mime = 'image/png';
+      return `data:${mime};base64,${buffer.toString('base64')}`;
+    } catch { /* 试下一个来源 */ }
+  }
+  return '';
+});
+
 function showAbout() {
   dialog.showMessageBox(mainWindow, {
     type: 'info',
@@ -48,10 +110,12 @@ function showAbout() {
       '本地加密账号密码管家',
       '支持 AES-256 / SM4 / DES',
       '',
-      '作者：©️JohnJHZhang',
+      '作者：©JohnJHZhang',
+      'GitHub：github.com/JohnJHZhang',
+      '网站：johnjhzhang.com',
       `运行平台：${process.platform} ${process.arch}`,
       '',
-      '所有数据仅保存在本机，不联网、不上传。'
+      '账号数据仅保存在本机，不上传服务器。'
     ].join('\n'),
     buttons: ['好']
   });

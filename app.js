@@ -12,12 +12,21 @@
   const $ = id => document.getElementById(id);
   const APP_VERSION = 'v2.0.0';
 
+  // 平台标识：macOS 标题栏需为交通灯预留左侧空间，修复 logo 被遮挡的重叠 BUG
+  (function detectPlatform() {
+    const ua = navigator.userAgent;
+    const mac = /Macintosh|Mac OS X/i.test(ua);
+    const win = /Windows/i.test(ua);
+    document.body.classList.add(mac ? 'platform-mac' : win ? 'platform-win' : 'platform-mac');
+  })();
+
   /* ---------------- 持久化键 ---------------- */
   const DB_KEY = 'securepass_db_v1';       // 密码条目(密文)
   const LIC_KEY = 'securepass_lic_v1';     // 许可证(密文)
   const EXP_KEY = 'securepass_exp_v1';     // 快递收件人(密文)
   const AUTH_KEY = 'securepass_auth_v1';   // 验证信息
-  const CFG_KEY = 'securepass_cfg_v1';     // {defaultAlgo}
+  const CFG_KEY = 'securepass_cfg_v1';     // {defaultAlgo, categories}
+  const CAT_KEY = 'securepass_cats_v1';    // 自定义分类 [{id,name}]
 
   /* ---------------- 运行时状态 ---------------- */
   let masterKey = null;
@@ -25,6 +34,8 @@
   let licenses = [];    // 许可证
   let expresses = [];   // 快递收件人
   let cfg = { defaultAlgo: 'AES-256' };
+  let categories = [];  // 自定义分类 [{id,name}]
+  let currentCat = 'all'; // 当前密码库分类：all/company/personal/自定义id
   let editingId = null, editingLicId = null, editingExpId = null;
   let genType = 'random';
   let unStyle = 'nickname';
@@ -58,6 +69,16 @@
     $('defaultAlgo').value = cfg.defaultAlgo;
   }
   function saveCfg() { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); }
+  function loadCategories() {
+    try { categories = JSON.parse(localStorage.getItem(CAT_KEY) || '[]'); } catch { categories = []; }
+  }
+  function saveCategories() { localStorage.setItem(CAT_KEY, JSON.stringify(categories)); }
+  function catName(id) {
+    if (id === 'company') return '公司';
+    if (id === 'personal') return '个人';
+    const c = categories.find(x => x.id === id);
+    return c ? c.name : '未分类';
+  }
 
   /* =========================================================================
    * 锁定 / 解锁
@@ -124,6 +145,8 @@
     $('lockScreen').style.display = 'none';
     $('app').classList.add('show');
     loadCfg();
+    loadCategories();
+    renderCategoryMenu();
     renderVault();
     renderLicenses();
     renderExpresses();
@@ -155,6 +178,8 @@
   }
   async function decGeneric(e, fields, key) {
     const raw = { id: e.id, platform: e.platform || '', algo: e.algo, updated: e.updated, logo: e.logo || '' };
+    // category 属于分类元数据，明文存储
+    if (e.category) raw.category = e.category;
     for (const f of fields) raw[f] = e[f] ? await C.decrypt(e[f], key || masterKey) : '';
     return raw;
   }
@@ -163,6 +188,94 @@
    * 密码库渲染（同平台归并 + Logo + 下拉）
    * ========================================================================= */
   function platKey(p) { return (p || '').trim().toLowerCase(); }
+
+  /* ---------------- 密码库分类菜单 ---------------- */
+  function renderCategoryMenu() {
+    const wrap = $('customCatList');
+    if (!wrap) return;
+    wrap.innerHTML = categories.map(c => `
+      <div class="vault-sub" data-cat="${esc(c.id)}" title="右键重命名 / 删除">
+        <span class="dot">&#127991;</span>${esc(c.name)}
+        <span class="cat-count" data-count="${esc(c.id)}">0</span>
+      </div>`).join('');
+    // 绑定自定义分类点击
+    wrap.querySelectorAll('.vault-sub').forEach(sub => {
+      sub.onclick = () => switchCategory(sub.dataset.cat);
+      sub.oncontextmenu = e => {
+        e.preventDefault();
+        const c = categories.find(x => x.id === sub.dataset.cat);
+        if (!c) return;
+        const act = prompt(`分类「${c.name}」\n输入新名称可重命名；输入 DEL 删除该分类（条目将移入未分类）：`, c.name);
+        if (act === null) return;
+        if (act.trim().toUpperCase() === 'DEL') {
+          if (!confirm(`确定删除分类「${c.name}」？`)) return;
+          categories = categories.filter(x => x.id !== c.id);
+          if (currentCat === c.id) currentCat = 'all';
+          if (masterKey) {
+            (async () => {
+              for (const en of entries) {
+                if (en.category === c.id) delete en.category;
+              }
+              saveDB();
+              renderCategoryMenu(); renderVault();
+            })();
+          }
+        } else if (act.trim() && act.trim() !== c.name) {
+          c.name = act.trim();
+          saveCategories(); renderCategoryMenu();
+        }
+      };
+    });
+    // 绑定内置分类点击
+    document.querySelectorAll('.vault-sub[data-cat="all"], .vault-sub[data-cat="company"], .vault-sub[data-cat="personal"]')
+      .forEach(sub => { sub.onclick = () => switchCategory(sub.dataset.cat); });
+    updateCategoryCounts();
+  }
+
+  function updateCategoryCounts() {
+    const counts = { all: entries.length, company: 0, personal: 0 };
+    entries.forEach(e => {
+      const c = e.category || 'personal';
+      counts[c] = (counts[c] || 0) + 1;
+    });
+    const map = { all: 'catAllCount', company: 'catCompanyCount', personal: 'catPersonalCount' };
+    Object.keys(map).forEach(k => { const el = $(map[k]); if (el) el.textContent = counts[k] || 0; });
+    document.querySelectorAll('#customCatList [data-count]').forEach(el => {
+      el.textContent = counts[el.getAttribute('data-count')] || 0;
+    });
+  }
+
+  function switchCategory(cat) {
+    currentCat = cat;
+    document.querySelectorAll('.vault-sub[data-cat]').forEach(s => s.classList.toggle('active', s.dataset.cat === cat));
+    const title = cat === 'all' ? '全部条目' : catName(cat);
+    $('vaultTitle').textContent = '密码库 · ' + title;
+    $('vaultSub').textContent = '当前分类：' + title + '　·　所有字段以密文形式存储于内置加密数据库';
+    renderVault();
+  }
+
+  function addCategory(switchTo) {
+    const name = prompt('请输入新分类名称：');
+    if (!name || !name.trim()) return null;
+    const n = name.trim();
+    if (['company', 'personal'].includes(n) || categories.some(c => c.name === n)) { toast('该分类已存在'); return null; }
+    const c = { id: 'c_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), name: n };
+    categories.push(c);
+    saveCategories();
+    renderCategoryMenu();
+    refreshCategoryOptions(c.id);
+    if (switchTo !== false) switchCategory(c.id);
+    toast('已创建分类「' + n + '」');
+    return c;
+  }
+
+  function refreshCategoryOptions(selected) {
+    const sel = $('f_category');
+    if (!sel) return;
+    sel.innerHTML = `<option value="company">公司</option><option value="personal">个人</option>` +
+      categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+    if (selected) sel.value = selected;
+  }
 
   function logoHtml(raw, big) {
     const letter = (raw.platform || '?').trim().charAt(0).toUpperCase() || '?';
@@ -184,11 +297,17 @@
     $('platformList').innerHTML = platSet.map(p => `<option value="${esc(p)}">`).join('');
 
     let shown = decoded.filter(r => {
+      // 分类筛选
+      if (currentCat !== 'all') {
+        const c = r.category || 'personal';
+        if (c !== currentCat) return false;
+      }
       if (algoF && r.algo !== algoF && !(algoF === 'SM4' && r.algo === 'SM1')) return false;
       if (!kw) return true;
       return [r.platform, r.account, r.email, r.phone, r.note]
         .some(v => (v || '').toLowerCase().includes(kw));
     });
+    updateCategoryCounts();
 
     if (shown.length === 0) {
       list.innerHTML = `<div class="empty"><img src="assets/logo.svg"><p>${entries.length === 0 ? '还没有密码条目，点击右上角「新增条目」开始' : '没有匹配的结果'}</p></div>`;
@@ -342,6 +461,7 @@
   function openEntry(id) {
     editingId = id || null;
     $('entryModalTitle').textContent = id ? '编辑条目' : '新增条目';
+    refreshCategoryOptions();
     if (id) {
       const e = entries.find(x => x.id === id);
       decGeneric(e, F_PWD).then(r => {
@@ -352,12 +472,14 @@
         $('f_phone').value = r.phone || '';
         $('f_note').value = r.note || '';
         $('f_algo').value = r.algo || cfg.defaultAlgo;
+        $('f_category').value = r.category || 'personal';
         setLogoPreview(r.logo, (r.platform || '?').charAt(0).toUpperCase());
         updateFieldStrength();
       });
     } else {
-      ['f_platform','f_account','f_password','f_email','f_phone','f_note'].forEach(k => $(k).value = '');
+      ['f_platform','f_account','f_password','f_email','f_phone','f_note','f_pasteText'].forEach(k => { if ($(k)) $(k).value = ''; });
       $('f_algo').value = cfg.defaultAlgo;
+      $('f_category').value = (currentCat !== 'all') ? currentCat : 'personal';
       setLogoPreview('', '?');
       updateFieldStrength();
     }
@@ -378,7 +500,8 @@
       note: $('f_note').value.trim(),
     };
     const algo = $('f_algo').value;
-    const enc = await encGeneric(raw, F_PWD, algo, { logo: currentLogo || '' });
+    const category = $('f_category').value || 'personal';
+    const enc = await encGeneric(raw, F_PWD, algo, { logo: currentLogo || '', category });
     enc.strength = C.checkStrength(raw.password || '');
     if (editingId) entries[entries.findIndex(x => x.id === editingId)] = enc;
     else entries.push(enc);
@@ -657,7 +780,7 @@
   function exportBackup() {
     const data = {
       auth: JSON.parse(localStorage.getItem(AUTH_KEY)),
-      db: entries, lic: licenses, exp: expresses, cfg,
+      db: entries, lic: licenses, exp: expresses, cfg, categories,
       exportedAt: new Date().toISOString(), app: 'SecurePass', version: APP_VERSION
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -679,6 +802,7 @@
         localStorage.setItem(LIC_KEY, JSON.stringify(data.lic || []));
         localStorage.setItem(EXP_KEY, JSON.stringify(data.exp || []));
         if (data.cfg) localStorage.setItem(CFG_KEY, JSON.stringify(data.cfg));
+        localStorage.setItem(CAT_KEY, JSON.stringify(data.categories || []));
         toast('导入成功，请用备份时的密码重新解锁');
         setTimeout(lockNow, 800);
       } catch { toast('备份文件无效'); }
@@ -688,7 +812,7 @@
   function clearAll() {
     if (!confirm('⚠️ 将永久删除所有数据与解锁密码设置，无法恢复！确定清空？')) return;
     if (!confirm('请再次确认：所有数据将被彻底清除。')) return;
-    [DB_KEY, LIC_KEY, EXP_KEY, AUTH_KEY, CFG_KEY].forEach(k => localStorage.removeItem(k));
+    [DB_KEY, LIC_KEY, EXP_KEY, AUTH_KEY, CFG_KEY, CAT_KEY].forEach(k => localStorage.removeItem(k));
     toast('已清空全部数据');
     setTimeout(() => location.reload(), 700);
   }
@@ -712,13 +836,128 @@
     const decX = []; for (const e of expresses) decX.push(await decGeneric(e, F_EXP, oldKey));
     const { keyBytes: newKey, saltB64 } = await C.deriveKey(newP);
     masterKey = newKey;
-    entries = []; for (const d of decP) { const en = await encGeneric(d.src, F_PWD, d.src.algo, { logo: d.logo }); en.strength = C.checkStrength(d.src.password || ''); entries.push(en); }
+    entries = []; for (const d of decP) { const en = await encGeneric(d.src, F_PWD, d.src.algo, { logo: d.logo, category: d.src.category || 'personal' }); en.strength = C.checkStrength(d.src.password || ''); entries.push(en); }
     licenses = []; for (const d of decL) licenses.push(await encGeneric(d, F_LIC, d.algo));
     expresses = []; for (const d of decX) expresses.push(await encGeneric(d, F_EXP, d.algo));
     const verifier = await C.encrypt('AES-256', 'SECUREPASS_OK', masterKey);
     localStorage.setItem(AUTH_KEY, JSON.stringify({ salt: saltB64, verifier }));
     saveAll();
     toast('解锁密码已更新');
+  }
+
+  /* =========================================================================
+   * 智能粘贴识别
+   * ========================================================================= */
+  // 字段别名映射：把各种导出格式的键名归一化
+  const PASTE_ALIAS = {
+    platform: ['平台', '网站', '站点', '应用', '名称', 'platform', 'site', 'app', 'name', 'service', '网址', 'url'],
+    account:  ['账号', '用户', '用户名', '登录名', '登录账号', 'account', 'username', 'user', 'login', 'uid'],
+    password: ['密码', '口令', 'password', 'pwd', 'pass', 'secret'],
+    email:    ['邮箱', '电子邮件', '电子邮箱', 'email', 'e-mail', 'mail'],
+    phone:    ['手机', '手机号', '手机号码', '电话', 'phone', 'mobile', 'tel'],
+    note:     ['备注', '说明', '描述', 'note', 'remark', 'desc', 'comment']
+  };
+  function normalizeKey(k) {
+    const s = String(k || '').trim().toLowerCase().replace(/^[\s\-*•·:：]+|[\s:：]+$/g, '');
+    for (const field of Object.keys(PASTE_ALIAS)) {
+      if (PASTE_ALIAS[field].some(a => a.toLowerCase() === s)) return field;
+    }
+    return null;
+  }
+  function parseSmartPaste(text) {
+    const result = { platform: '', account: '', password: '', email: '', phone: '', note: '' };
+    const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const leftovers = [];
+    // 第一遍：按 key: value / key=value / key 为 value 解析
+    for (const line of lines) {
+      let m = line.match(/^\s*([^:：=]{1,20})\s*[:：=]\s*(.+)$/);
+      if (m) {
+        const field = normalizeKey(m[1]);
+        const value = m[2].trim();
+        if (field) { if (!result[field]) result[field] = value; continue; }
+      }
+      leftovers.push(line);
+    }
+    // 第二遍：从剩余行中自动识别邮箱 / 手机号 / URL 域名
+    for (const line of leftovers) {
+      if (!result.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(line)) { result.email = line; continue; }
+      if (!result.phone && /^(\+?\d[\d\s\-()]{6,}\d)$/.test(line)) { result.phone = line.replace(/\s/g, ''); continue; }
+      const urlm = line.match(/https?:\/\/([^\/\s?]+)/i);
+      if (urlm && !result.platform) { result.platform = urlm[1].replace(/^www\./i, ''); continue; }
+      // 未识别的短行归入备注
+      if (line.length > 1) result.note = result.note ? result.note + '；' + line : line;
+    }
+    // 第三遍：若账号填了邮箱而邮箱为空，自动同步
+    if (!result.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result.account)) result.email = result.account;
+    return result;
+  }
+  function applySmartPaste() {
+    const text = $('f_pasteText').value.trim();
+    if (!text) { toast('请先粘贴内容'); return; }
+    const r = parseSmartPaste(text);
+    const fields = ['platform','account','password','email','phone','note'];
+    let filled = 0;
+    fields.forEach(k => {
+      const el = $('f_' + k);
+      if (el && r[k]) {
+        // 已有值时不覆盖，避免误删用户手填内容
+        if (!el.value.trim()) { el.value = r[k]; filled++; }
+      }
+    });
+    updateFieldStrength();
+    if (r.platform) {
+      const letter = r.platform.trim().charAt(0).toUpperCase();
+      setLogoPreview('', letter);
+      // 有平台名时自动尝试拉取图标
+      autoFetchIcon(r.platform);
+    }
+    $('f_pasteHint').textContent = filled ? `已识别并填充 ${filled} 个字段` : '未识别到新字段，请检查格式';
+    toast(filled ? `已识别填充 ${filled} 个字段` : '未识别到字段');
+  }
+
+  /* =========================================================================
+   * 自动拉取平台图标
+   * ========================================================================= */
+  // 常见平台名 → 域名映射（无映射时用名称拼 .com 兜底）
+  const PLATFORM_DOMAIN = {
+    'github': 'github.com', 'google': 'google.com', 'gmail': 'gmail.com', 'baidu': 'baidu.com',
+    'taobao': 'taobao.com', 'jd': 'jd.com', '京东': 'jd.com', '微信': 'weixin.qq.com',
+    'wechat': 'weixin.qq.com', 'qq': 'qq.com', '微博': 'weibo.com', 'weibo': 'weibo.com',
+    'bilibili': 'bilibili.com', 'b站': 'bilibili.com', '网易': '163.com', '163': '163.com',
+    '腾讯': 'tencent.com', '阿里': 'alibaba.com', '支付宝': 'alipay.com', 'alipay': 'alipay.com',
+    'apple': 'apple.com', '苹果': 'apple.com', 'microsoft': 'microsoft.com', '微软': 'microsoft.com',
+    'amazon': 'amazon.com', 'netflix': 'netflix.com', 'openai': 'openai.com', 'chatgpt': 'openai.com',
+    'facebook': 'facebook.com', 'twitter': 'twitter.com', 'x': 'x.com', 'instagram': 'instagram.com',
+    'youtube': 'youtube.com', 'spotify': 'spotify.com', 'steam': 'store.steampowered.com',
+    '知乎': 'zhihu.com', 'zhihu': 'zhihu.com', '抖音': 'douyin.com', '小红书': 'xiaohongshu.com',
+    '钉钉': 'dingtalk.com', '飞书': 'feishu.cn', 'notion': 'notion.so', 'figma': 'figma.com',
+    'slack': 'slack.com', 'dropbox': 'dropbox.com', 'icloud': 'icloud.com'
+  };
+  function guessDomain(platform) {
+    let p = String(platform || '').trim().toLowerCase();
+    p = p.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0].split('?')[0];
+    if (!p) return '';
+    if (PLATFORM_DOMAIN[p]) return PLATFORM_DOMAIN[p];
+    if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(p)) return p; // 已是域名
+    // 中文名尝试常见后缀
+    if (/[\u4e00-\u9fa5]/.test(p)) return ''; // 中文未映射，放弃
+    return p + '.com';
+  }
+  async function autoFetchIcon(platform) {
+    if (!window.spAPI || !window.spAPI.fetchFavicon) { toast('图标服务不可用'); return; }
+    const domain = guessDomain(platform);
+    if (!domain) { toast('未能识别平台域名，请手动上传图标'); return; }
+    $('f_fetchIcon').textContent = '⏳ 获取中…';
+    try {
+      const dataUrl = await window.spAPI.fetchFavicon(domain);
+      if (dataUrl) {
+        setLogoPreview(dataUrl);
+        toast('已获取 ' + domain + ' 的图标');
+      } else {
+        toast('未找到该平台图标，可手动上传');
+      }
+    } catch { toast('图标获取失败（可能无网络）'); }
+    $('f_fetchIcon').textContent = '🌐 自动获取图标';
   }
 
   /* =========================================================================
@@ -742,10 +981,48 @@
         const page = nav.dataset.page;
         document.querySelectorAll('.page').forEach(p => p.classList.remove('show'));
         $('page-' + page).classList.add('show');
+        // 进入密码库时展开二级菜单，离开时收起
+        if (page === 'vault') {
+          $('vaultSubmenu').classList.remove('collapsed');
+          $('vaultCaret').classList.remove('collapsed');
+        } else {
+          $('vaultSubmenu').classList.add('collapsed');
+          $('vaultCaret').classList.add('collapsed');
+        }
         if (page === 'generator') doGenerate();
         if (page === 'username') doGenUsername();
       };
     });
+
+    // 密码库二级菜单折叠开关（点击"密码库"文字时切换）
+    const vaultNav = document.querySelector('.nav-item[data-page="vault"]');
+    if (vaultNav) {
+      vaultNav.addEventListener('click', e => {
+        // 仅在已 active 时点击才折叠，避免与导航逻辑冲突
+        if (vaultNav.dataset._wasActive === '1') {
+          $('vaultSubmenu').classList.toggle('collapsed');
+          $('vaultCaret').classList.toggle('collapsed');
+        }
+        vaultNav.dataset._wasActive = '1';
+        document.querySelectorAll('.nav-item:not([data-page="vault"])').forEach(n => {
+          n.addEventListener('click', () => { vaultNav.dataset._wasActive = '0'; }, { once: true });
+        });
+      });
+    }
+    $('addCatBtn').onclick = addCategory;
+
+    // 作者链接（用系统浏览器打开）
+    const openLink = url => {
+      if (window.spAPI && window.spAPI.openExternal) window.spAPI.openExternal(url);
+      else {
+        const a = document.createElement('a'); a.href = url; a.target = '_blank';
+        document.body.appendChild(a); a.click(); a.remove();
+      }
+    };
+    $('authorGithub').onclick = e => { e.preventDefault(); openLink('https://github.com/JohnJHZhang'); };
+    $('authorSite').onclick = e => { e.preventDefault(); openLink('https://johnjhzhang.com'); };
+    $('aboutGithub').onclick = e => { e.preventDefault(); openLink('https://github.com/JohnJHZhang'); };
+    $('aboutSite').onclick = e => { e.preventDefault(); openLink('https://johnjhzhang.com'); };
 
     // 密码库
     $('addBtn').onclick = () => openEntry(null);
@@ -757,6 +1034,28 @@
     $('entrySave').onclick = saveEntry;
     $('f_password').oninput = updateFieldStrength;
     $('f_platform').oninput = () => { if (!currentLogo) setLogoPreview('', ($('f_platform').value.trim().charAt(0) || '?').toUpperCase()); };
+
+    // 智能粘贴
+    $('f_pasteToggle').onclick = () => {
+      const body = $('f_pasteBody');
+      const open = body.style.display !== 'none';
+      body.style.display = open ? 'none' : 'flex';
+      $('f_pasteToggle').textContent = open ? '展开 ▾' : '收起 ▴';
+    };
+    $('f_pasteParse').onclick = applySmartPaste;
+    $('f_pasteClear').onclick = () => { $('f_pasteText').value = ''; $('f_pasteHint').textContent = '支持「字段：值」、key=value、邮箱/手机号自动识别'; };
+
+    // 自动拉取图标
+    $('f_fetchIcon').onclick = () => {
+      const p = $('f_platform').value.trim();
+      if (!p) { toast('请先填写平台 / 网站名称'); $('f_platform').focus(); return; }
+      autoFetchIcon(p);
+    };
+    // 新建分类（弹窗内）
+    $('f_newCat').onclick = () => {
+      const c = addCategory(false);
+      if (c) $('f_category').value = c.id;
+    };
     $('f_genBtn').onclick = () => { $('f_password').value = C.generatePassword('random', { length: 16, upper: 1, lower: 1, digits: 1, symbols: 1 }); updateFieldStrength(); };
     $('f_logoPreview').onclick = () => $('f_logoFile').click();
     $('f_logoUpload').onclick = () => $('f_logoFile').click();

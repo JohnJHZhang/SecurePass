@@ -29,6 +29,7 @@
       "app.js",
       "crypto.js",
       "main.js",
+      "preload.js",
       "assets/**/*"
     ],
     "mac": {

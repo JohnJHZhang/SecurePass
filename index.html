@@ -40,7 +40,15 @@
     <!-- 侧栏 -->
     <div class="sidebar">
       <div class="nav-group-label">密码库</div>
-      <div class="nav-item active" data-page="vault"><span class="ic">&#128451;</span>密码库</div>
+      <div class="nav-item active" data-page="vault"><span class="ic">&#128451;</span>密码库<span class="nav-caret" id="vaultCaret">&#9662;</span></div>
+      <!-- 二级分类菜单 -->
+      <div class="vault-submenu" id="vaultSubmenu">
+        <div class="vault-sub active" data-cat="all"><span class="dot">&#9679;</span>全部条目<span class="cat-count" id="catAllCount">0</span></div>
+        <div class="vault-sub" data-cat="company"><span class="dot">&#127970;</span>公司<span class="cat-count" id="catCompanyCount">0</span></div>
+        <div class="vault-sub" data-cat="personal"><span class="dot">&#127968;</span>个人<span class="cat-count" id="catPersonalCount">0</span></div>
+        <div id="customCatList"></div>
+        <div class="vault-sub add-cat" id="addCatBtn"><span class="dot">&#43;</span>新建自定义类别</div>
+      </div>
       <div class="nav-group-label">实用工具</div>
       <div class="nav-item" data-page="generator"><span class="ic">&#9889;</span>密码生成器</div>
       <div class="nav-item" data-page="username"><span class="ic">&#128100;</span>用户名生成</div>
@@ -49,8 +57,11 @@
       <div class="nav-group-label">系统</div>
       <div class="nav-item" data-page="settings"><span class="ic">&#9881;</span>设置</div>
       <div class="grow"></div>
+      <!-- 作者信息区 -->
       <div class="author">
-        <b>&copy;&#65039;JohnJHZhang</b>
+        <b>&copy;JohnJHZhang</b>
+        <a href="#" id="authorGithub" title="打开 GitHub 主页">GitHub: JohnJHZhang</a>
+        <a href="#" id="authorSite" title="打开个人网站">johnjhzhang.com</a>
         <span class="ver" id="sideVer">v2.0.0</span>
       </div>
     </div>
@@ -62,8 +73,8 @@
       <div class="page show" id="page-vault">
         <div class="page-head">
           <div>
-            <h1>密码库</h1>
-            <div class="sub">所有字段以密文形式存储于内置加密数据库，同平台账号自动归并</div>
+            <h1 id="vaultTitle">密码库 · 全部条目</h1>
+            <div class="sub" id="vaultSub">所有字段以密文形式存储于内置加密数据库，同平台账号自动归并</div>
           </div>
           <button class="primary-btn" id="addBtn">&#43; 新增条目</button>
         </div>
@@ -256,7 +267,12 @@
         <div class="settings-card" style="text-align:center">
           <img src="assets/logo.svg" style="width:48px;height:48px;margin-bottom:8px">
           <h3>SecurePass <span id="aboutVer">v2.0.0</span></h3>
-          <p style="margin:6px 0 0">macOS 本地加密密码管家<br>作者 ID：<b style="color:var(--blue)">&copy;&#65039;JohnJHZhang</b></p>
+          <p style="margin:6px 0 0">macOS / Windows 本地加密密码管家<br>作者 ID：<b style="color:var(--blue)">&copy;JohnJHZhang</b></p>
+          <div class="about-links">
+            <a href="#" id="aboutGithub">GitHub 主页</a>
+            <span>·</span>
+            <a href="#" id="aboutSite">个人网站</a>
+          </div>
         </div>
       </div>
 
@@ -269,6 +285,21 @@
   <div class="modal">
     <div class="modal-head"><h3 id="entryModalTitle">新增条目</h3></div>
     <div class="modal-body">
+      <!-- 智能粘贴识别 -->
+      <div class="smart-paste">
+        <div class="sp-head">
+          <span>&#128220; 智能粘贴识别</span>
+          <button type="button" class="mini-btn" id="f_pasteToggle">展开 ▾</button>
+        </div>
+        <div class="sp-body" id="f_pasteBody" style="display:none">
+          <textarea id="f_pasteText" rows="4" placeholder="把网站导出的整段账号信息粘贴到这里，例如：&#10;平台：GitHub&#10;账号：john@example.com&#10;密码：Abc@123456&#10;邮箱：john@example.com&#10;手机号：13800138000&#10;备注：工作账号"></textarea>
+          <div class="sp-actions">
+            <button type="button" class="mini-btn" id="f_pasteParse">&#10024; 识别并填充</button>
+            <button type="button" class="mini-btn" id="f_pasteClear">清空</button>
+            <span class="logo-tip-text" id="f_pasteHint">支持「字段：值」、key=value、邮箱/手机号自动识别</span>
+          </div>
+        </div>
+      </div>
       <!-- logo 编辑 + 平台名称（支持下拉已有平台） -->
       <div class="field">
         <label>平台 / 网站 Logo 与名称 *</label>
@@ -281,13 +312,23 @@
             <input type="text" id="f_platform" list="platformList" placeholder="如：GitHub、淘宝、微信（可下拉选择已有平台）" autocomplete="off">
             <datalist id="platformList"></datalist>
             <div class="logo-tips">
+              <button type="button" class="mini-btn" id="f_fetchIcon" title="根据平台名称自动拉取网站图标">&#127760; 自动获取图标</button>
               <button type="button" class="mini-btn" id="f_logoUpload">上传图片</button>
               <button type="button" class="mini-btn" id="f_logoClear">清除</button>
-              <span class="logo-tip-text">留空则按平台首字母生成头像</span>
             </div>
           </div>
         </div>
         <input type="file" id="f_logoFile" accept="image/*" style="display:none">
+      </div>
+      <div class="field">
+        <label>分类</label>
+        <div class="pwd-row">
+          <select id="f_category">
+            <option value="company">公司</option>
+            <option value="personal">个人</option>
+          </select>
+          <button type="button" class="ghost-btn" id="f_newCat" title="新建自定义分类">&#43;</button>
+        </div>
       </div>
       <div class="row2">
         <div class="field">

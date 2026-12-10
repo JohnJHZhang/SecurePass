@@ -54,6 +54,10 @@ input,select{font-family:var(--font);color:var(--text);outline:none}
 .app{display:none;height:100vh;flex-direction:column}
 .app.show{display:flex}
 
+/* macOS 交通灯预留左侧空间，修复 logo/品牌文字被红黄绿按钮遮挡的重叠 BUG */
+body.platform-mac .titlebar{padding-left:88px}
+body.platform-win .titlebar{height:44px;flex-basis:44px}
+
 .titlebar{
   height:52px;flex:0 0 52px;display:flex;align-items:center;gap:12px;
   padding:0 18px;background:var(--white);border-bottom:1px solid var(--line);
@@ -84,6 +88,32 @@ input,select{font-family:var(--font);color:var(--text);outline:none}
 .nav-item .ic{width:18px;text-align:center}
 .nav-item:hover{background:var(--blue-softer)}
 .nav-item.active{background:var(--blue);color:#fff;box-shadow:var(--shadow)}
+.nav-caret{margin-left:auto;font-size:10px;opacity:.7;transition:transform .2s}
+.nav-caret.collapsed{transform:rotate(-90deg)}
+
+/* 密码库二级分类菜单 */
+.vault-submenu{
+  display:flex;flex-direction:column;gap:2px;margin:-2px 0 4px 10px;padding:4px 0 4px 10px;
+  border-left:2px solid var(--blue-soft);
+}
+.vault-submenu.collapsed{display:none}
+.vault-sub{
+  display:flex;align-items:center;gap:9px;padding:7px 11px;border-radius:8px;
+  font-size:12.5px;color:var(--text-sub);cursor:pointer;transition:.15s;user-select:none;
+}
+.vault-sub:hover{background:var(--blue-softer);color:var(--blue)}
+.vault-sub.active{background:var(--blue-soft);color:var(--blue);font-weight:700}
+.vault-sub .dot{width:14px;text-align:center;font-size:12px;opacity:.85}
+.cat-count{
+  margin-left:auto;font-size:10.5px;color:#9aa5b1;background:var(--blue-softer);
+  padding:1px 7px;border-radius:20px;min-width:22px;text-align:center;
+}
+.vault-sub.active .cat-count{background:#fff;color:var(--blue)}
+.vault-sub.add-cat{color:var(--blue);font-weight:600;border:1px dashed var(--blue-light);margin-top:3px}
+.vault-sub[data-cat].context-active{box-shadow:inset 0 0 0 1px var(--blue-light)}
+.cat-rename,.cat-del{font-size:10px;color:#9aa5b1;margin-left:4px}
+.cat-del:hover{color:#ef4444}
+
 .nav-group-label{
   font-size:10.5px;font-weight:700;color:#9aa5b1;letter-spacing:.5px;
   padding:10px 13px 4px;text-transform:uppercase;
@@ -94,10 +124,19 @@ input,select{font-family:var(--font);color:var(--text);outline:none}
   border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:3px;
 }
 .sidebar .author b{color:var(--blue);font-size:13px;font-weight:700}
+.sidebar .author a{
+  color:var(--text-sub);font-size:10.5px;text-decoration:none;line-height:1.5;
+  word-break:break-all;transition:.15s;
+}
+.sidebar .author a:hover{color:var(--blue);text-decoration:underline}
 .sidebar .author .ver{
   font-size:10.5px;color:#9aa5b1;background:var(--blue-softer);
-  padding:2px 8px;border-radius:20px;align-self:center;
+  padding:2px 8px;border-radius:20px;align-self:center;margin-top:2px;
 }
+.about-links{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:10px}
+.about-links a{color:var(--blue);font-size:12.5px;font-weight:600;text-decoration:none}
+.about-links a:hover{text-decoration:underline}
+.about-links span{color:#cbd5e1}
 
 /* 内容区 */
 .content{flex:1;overflow:auto;padding:22px 26px}
@@ -254,6 +293,25 @@ input,select{font-family:var(--font);color:var(--text);outline:none}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:#cdd8e8;border-radius:10px;border:2px solid var(--bg)}
 ::-webkit-scrollbar-thumb:hover{background:var(--blue-light)}
+
+/* ============ 智能粘贴识别 ============ */
+.smart-paste{
+  border:1.5px solid var(--blue-light);border-radius:12px;background:var(--blue-softer);
+  overflow:hidden;
+}
+.smart-paste .sp-head{
+  display:flex;align-items:center;justify-content:space-between;padding:9px 13px;
+  font-size:12.5px;font-weight:700;color:var(--blue);
+}
+.smart-paste .sp-body{padding:0 13px 12px;display:flex;flex-direction:column;gap:9px}
+.smart-paste textarea{
+  width:100%;padding:10px 12px;border:1.5px solid var(--line);border-radius:9px;
+  font-size:12.5px;line-height:1.6;resize:vertical;background:#fff;
+  font-family:var(--font);
+}
+.smart-paste textarea:focus{border-color:var(--blue);outline:none}
+.sp-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sp-actions .logo-tip-text{font-size:10.5px}
 
 /* ============ Logo 编辑器 ============ */
 .logo-edit-row{display:flex;gap:14px;align-items:flex-start}
