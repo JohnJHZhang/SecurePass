@@ -1,5 +1,5 @@
 /* =========================================================================
- * SecurePass  app.js   主程序逻辑  v2.0.0
+ * SecurePass  app.js   主程序逻辑  v2.1.0
  *   - 内置加密数据库 (localStorage 持久化)
  *   - 锁定 / 解锁 (PBKDF2 派生主密钥)
  *   - 密码库 CRUD + 密码强度检测 + 平台Logo + 同平台归并下拉
@@ -10,7 +10,7 @@
   'use strict';
   const C = window.Crypto;
   const $ = id => document.getElementById(id);
-  const APP_VERSION = 'v2.0.0';
+  const APP_VERSION = 'v2.1.0';
 
   // 平台标识：macOS 标题栏需为交通灯预留左侧空间，修复 logo 被遮挡的重叠 BUG
   (function detectPlatform() {

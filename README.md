@@ -2,19 +2,27 @@
 
 一款同时运行在 **macOS** 与 **Windows** 上的账号密码管理软件，采用 Apple 简约风格、蓝白配色、黑色字体，自带内置加密数据库，所有敏感字段均以密文形式本地存储，不上传任何服务器。
 
-作者 ID：**@//johnjhzhang/**
-版本：**2.0.0（跨平台适配版 · 功能增强）**
+作者 ID：**©JohnJHZhang**
+版本：**2.1.0**
 
 - GitHub：https://github.com/JohnJHZhang
 - 个人网站：https://johnjhzhang.com
 
 ---
 
-## 🆕 本次更新（v2.0.0 增强）
+## 🆕 v2.1.0 更新
 
 | 类型 | 内容 |
 |------|------|
-| 🐛 修复 | 修复 macOS 标题栏红黄绿交通灯按钮与 Logo / 品牌文字重叠遮挡的问题 |
+| 🐛 修复 | **修复「包含恶意软件」拦截**：打包后未对 .app 重新签名，残留的 Electron linker 签名与打包资源不匹配，`codesign --verify --deep --strict` 不通过，macOS 判定签名损坏并拦截。现由构建钩子统一做 ad-hoc 签名并强制严格校验 |
+| 🐛 修复 | macOS 标题栏红黄绿交通灯按钮与 Logo / 品牌文字重叠遮挡 |
+| ✏️ 调整 | 作者 ID 统一显示为 **©JohnJHZhang**，去除原有 `/` 符号 |
+| 🏷️ 版本 | 版本号由 2.0.0 升至 **2.1.0** |
+
+### 2.0.0 增强（历史）
+
+| 类型 | 内容 |
+|------|------|
 | 📂 新增 | 密码库二级分类菜单：全部 / 公司 / 个人 / 自定义新建类别，支持重命名、删除与分类计数 |
 | 🧠 新增 | 新增条目支持**智能粘贴识别**：粘贴整段文本自动拆分填充平台、账号、密码、邮箱、手机号、备注 |
 | 🌐 新增 | 支持**自动拉取平台图标**：按平台名称或网址获取网站 favicon，内置常见平台域名映射 |
@@ -118,7 +126,13 @@ npm run pack:win
 
 产物位于 `dist/` 目录。在 macOS 上也可以交叉构建 Windows 安装包，无需 Windows 机器。
 
-> **签名提示**：当前为未签名构建。macOS 上首次打开若被 Gatekeeper 拦截，右键「打开」或执行 `xattr -cr /Applications/SecurePass.app`；Windows 上首次运行可能出现 SmartScreen 提示，选择「更多信息 → 仍要运行」。正式分发需要 Apple Developer 证书 / Windows 代码签名证书。
+> **签名说明**：本版本构建时由 `scripts/after-pack.js` 钩子自动对 `.app` 做 **ad-hoc 签名**，并通过 `codesign --verify --deep --strict` 严格校验，已解决 v2.0.0 因签名损坏被 macOS 报「包含恶意软件」的问题。
+>
+> 由于未使用 Apple Developer 证书，应用**未经过公证（notarization）**。首次从网络下载打开时系统仍可能提示「无法验证开发者」，此时请**右键应用 → 打开**，或在「系统设置 → 隐私与安全性」中点击「仍要打开」。若提示文件已损坏，执行：
+> ```bash
+> xattr -cr /Applications/SecurePass.app
+> ```
+> 彻底免除提示需 Apple Developer 账号（$99/年）完成正式签名与公证。Windows 侧首次运行可能出现 SmartScreen 提示，选择「更多信息 → 仍要运行」即可。
 
 ### 方式三：浏览器中直接打开
 双击 `index.html` 即可在浏览器中体验全部功能（数据存于浏览器本地存储）。
@@ -140,6 +154,8 @@ SecurePass-Cross/
 ├── package.json    # 应用配置与双平台打包配置
 ├── build/
 │   └── entitlements.mac.plist
+├── scripts/
+│   └── after-pack.js   # 构建后自动 ad-hoc 签名（修复恶意软件误报）
 └── assets/
     ├── logo.svg    # 软件 Logo（盾牌钥匙）
     ├── icon.png    # 应用图标（PNG）
@@ -157,4 +173,4 @@ SecurePass-Cross/
 
 ---
 
-© 2026 SecurePass · 作者 @//johnjhzhang/
+© 2026 SecurePass · 作者 ©JohnJHZhang

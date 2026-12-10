@@ -1,6 +1,6 @@
 {
   "name": "securepass",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "SecurePass - 跨平台本地加密账号密码管家 (AES-256 / SM4 / DES)",
   "author": "©️JohnJHZhang",
   "license": "MIT",
@@ -17,8 +17,9 @@
   "build": {
     "appId": "com.johnjhzhang.securepass",
     "productName": "SecurePass",
-    "copyright": "©️JohnJHZhang",
+    "copyright": "©JohnJHZhang",
     "asar": true,
+    "afterPack": "scripts/after-pack.js",
     "directories": {
       "output": "dist",
       "buildResources": "assets"
@@ -36,6 +37,8 @@
       "category": "public.app-category.utilities",
       "icon": "assets/icon.icns",
       "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
       "minimumSystemVersion": "11.0",
       "target": [
         { "target": "dmg", "arch": ["arm64", "x64"] },
