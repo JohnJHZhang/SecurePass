@@ -1,6 +1,6 @@
 {
   "name": "securepass",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "SecurePass - 跨平台本地加密账号密码管家 (AES-256 / SM4 / DES)",
   "author": "©️JohnJHZhang",
   "license": "MIT",
@@ -31,7 +31,18 @@
       "crypto.js",
       "main.js",
       "preload.js",
-      "assets/**/*"
+      "assets/**/*",
+      "node_modules/**/*",
+      "!node_modules/**/test/**",
+      "!node_modules/**/tests/**",
+      "!node_modules/**/__tests__/**",
+      "!node_modules/**/example/**",
+      "!node_modules/**/examples/**",
+      "!node_modules/**/*.md",
+      "!node_modules/**/*.markdown",
+      "!node_modules/**/*.map",
+      "!node_modules/**/*.ts",
+      "!node_modules/.bin/**"
     ],
     "mac": {
       "category": "public.app-category.utilities",
@@ -41,22 +52,53 @@
       "gatekeeperAssess": false,
       "minimumSystemVersion": "11.0",
       "target": [
-        { "target": "dmg", "arch": ["arm64", "x64"] },
-        { "target": "zip", "arch": ["arm64", "x64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
       ]
     },
     "dmg": {
       "title": "SecurePass ${version}",
       "contents": [
-        { "x": 140, "y": 200, "type": "file" },
-        { "x": 400, "y": 200, "type": "link", "path": "/Applications" }
+        {
+          "x": 140,
+          "y": 200,
+          "type": "file"
+        },
+        {
+          "x": 400,
+          "y": 200,
+          "type": "link",
+          "path": "/Applications"
+        }
       ]
     },
     "win": {
       "icon": "assets/icon.ico",
       "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "zip", "arch": ["x64"] }
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "artifactName": "SecurePass-${version}-win-${arch}.${ext}"
     },
@@ -67,12 +109,18 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "SecurePass",
-      "installerLanguages": ["zh_CN"],
+      "installerLanguages": [
+        "zh_CN"
+      ],
       "language": "2052"
     }
   },
   "devDependencies": {
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "officecrypto-tool": "^0.0.19"
   }
 }

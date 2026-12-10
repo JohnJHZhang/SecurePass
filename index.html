@@ -13,11 +13,20 @@
   <img src="assets/logo.svg" class="lock-logo" alt="logo">
   <div class="lock-title">SecurePass</div>
   <div class="lock-sub">本地加密 · 安全密码管家</div>
-  <div class="lock-box">
+  <div class="lock-box" id="lockBox">
     <h3 id="lockBoxTitle">请输入解锁密码</h3>
     <input type="password" id="lockInput" placeholder="解锁密码" autocomplete="off">
     <input type="password" id="lockInput2" placeholder="再次输入以确认" autocomplete="off" style="display:none">
     <div class="lock-err" id="lockErr"></div>
+    <div class="lock-warn" id="lockErrorWarn"></div>
+    <!-- 防暴力锁定：倒计时可视化 -->
+    <div class="lock-lockout" id="lockLockout" style="display:none">
+      <div class="lk-icon">&#128274;</div>
+      <div class="lk-title">已连续 <b id="lkFailCount">3</b> 次验证失败，登录已锁定</div>
+      <div class="lk-count" id="lkCountdown">10:00</div>
+      <div class="lk-bar"><i id="lkBar"></i></div>
+      <div class="lk-note">为拦截暴力破解尝试，请于倒计时结束后重试</div>
+    </div>
     <button class="primary-btn" id="lockBtn" style="justify-content:center">解锁</button>
     <div class="lock-hint" id="lockHint"></div>
   </div>
@@ -39,21 +48,21 @@
   <div class="body">
     <!-- 侧栏 -->
     <div class="sidebar">
-      <div class="nav-group-label">密码库</div>
+      <div class="nav-group-label">保险箱</div>
       <div class="nav-item active" data-page="vault"><span class="ic">&#128451;</span>密码库<span class="nav-caret" id="vaultCaret">&#9662;</span></div>
       <!-- 二级分类菜单 -->
       <div class="vault-submenu" id="vaultSubmenu">
-        <div class="vault-sub active" data-cat="all"><span class="dot">&#9679;</span>全部条目<span class="cat-count" id="catAllCount">0</span></div>
+        <div class="vault-sub active" data-cat="uncategorized"><span class="dot">&#128193;</span>未分类条目<span class="cat-count" id="catUncatCount">0</span></div>
         <div class="vault-sub" data-cat="company"><span class="dot">&#127970;</span>公司<span class="cat-count" id="catCompanyCount">0</span></div>
         <div class="vault-sub" data-cat="personal"><span class="dot">&#127968;</span>个人<span class="cat-count" id="catPersonalCount">0</span></div>
         <div id="customCatList"></div>
         <div class="vault-sub add-cat" id="addCatBtn"><span class="dot">&#43;</span>新建自定义类别</div>
       </div>
+      <div class="nav-item" data-page="license"><span class="ic">&#128273;</span>许可证管理</div>
+      <div class="nav-item" data-page="express"><span class="ic">&#128230;</span>快递收件人</div>
       <div class="nav-group-label">实用工具</div>
       <div class="nav-item" data-page="generator"><span class="ic">&#9889;</span>密码生成器</div>
       <div class="nav-item" data-page="username"><span class="ic">&#128100;</span>用户名生成</div>
-      <div class="nav-item" data-page="license"><span class="ic">&#128273;</span>许可证管理</div>
-      <div class="nav-item" data-page="express"><span class="ic">&#128230;</span>快递收件人</div>
       <div class="nav-group-label">系统</div>
       <div class="nav-item" data-page="settings"><span class="ic">&#9881;</span>设置</div>
       <div class="grow"></div>
@@ -62,7 +71,7 @@
         <b>&copy;JohnJHZhang</b>
         <a href="#" id="authorGithub" title="打开 GitHub 主页">GitHub: JohnJHZhang</a>
         <a href="#" id="authorSite" title="打开个人网站">johnjhzhang.com</a>
-        <span class="ver" id="sideVer">v2.1.0</span>
+        <span class="ver" id="sideVer">v2.2.0</span>
       </div>
     </div>
 
@@ -73,7 +82,7 @@
       <div class="page show" id="page-vault">
         <div class="page-head">
           <div>
-            <h1 id="vaultTitle">密码库 · 全部条目</h1>
+            <h1 id="vaultTitle">密码库 · 未分类条目</h1>
             <div class="sub" id="vaultSub">所有字段以密文形式存储于内置加密数据库，同平台账号自动归并</div>
           </div>
           <button class="primary-btn" id="addBtn">&#43; 新增条目</button>
@@ -257,16 +266,65 @@
           <h3>&#128230; 数据管理</h3>
           <p>数据保存在应用内置的本地加密数据库中，不上传任何服务器。</p>
           <div style="display:flex;gap:10px;flex-wrap:wrap">
-            <button class="ghost-btn" id="exportBtn">导出加密备份</button>
+            <button class="ghost-btn" id="exportBtn">导出 JSON 备份</button>
             <button class="ghost-btn" id="importBtn">导入备份</button>
             <button class="ghost-btn" id="clearBtn" style="color:#ef4444;border-color:#fecaca">清空所有数据</button>
           </div>
           <input type="file" id="importFile" accept=".json" style="display:none">
         </div>
 
+        <!-- 加密 Excel 离线备份 -->
+        <div class="settings-card">
+          <h3>&#128202; 加密 Excel 离线备份</h3>
+          <p>一键把全部账号导出为 <b>加密 xlsx</b> 文件。文件使用 Excel 内置文档加密（ECMA-376），
+             <b>没有打开密码任何人都无法查看内容</b>，可放心存放在本机或 U 盘。</p>
+          <div class="field" style="max-width:420px">
+            <label>备份打开密码</label>
+            <div class="pwd-row">
+              <input type="password" id="xlPwd" placeholder="设置该 Excel 文件的打开密码">
+              <button class="ghost-btn eye-btn" id="xlPwdEye" title="显示 / 隐藏">&#128065;</button>
+            </div>
+            <label class="inline-check" style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:12.5px;color:var(--text-sub);cursor:pointer">
+              <input type="checkbox" id="xlUseMaster" checked style="width:auto;margin:0">
+              直接复用当前登录主密码
+            </label>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;align-items:center">
+            <button class="primary-btn" id="xlExportBtn">&#128190; 导出加密 Excel</button>
+            <button class="ghost-btn" id="xlOpenFolderBtn" style="display:none">&#128193; 打开所在文件夹</button>
+            <span class="logo-tip-text" id="xlHint">默认文件名：密码备份_年月日.xlsx</span>
+          </div>
+        </div>
+
+        <!-- 浏览器密码 CSV 导入 -->
+        <div class="settings-card">
+          <h3>&#128229; 导入浏览器密码</h3>
+          <p>支持 <b>Chrome / Edge / Brave / Opera</b> 等 Chromium 浏览器，以及 <b>Safari / 1Password</b> 导出的 CSV 密码文件。
+             导入过程完全在本机解析，文件不会被上传。</p>
+          <div class="algo-note" style="margin-bottom:14px">
+            <b>如何导出 CSV：</b><br>
+            · Chrome：设置 → 自动填充和密码 → 密码管理工具 → 右上「⋮」→ 导出密码<br>
+            · Edge：设置 → 个人资料 → 密码 → 右上「…」→ 导出密码<br>
+            · Safari（macOS 14+）：系统设置 → 密码 → 「⋯」→ 导出全部密码
+          </div>
+          <div class="field" style="max-width:340px">
+            <label>导入后的分类</label>
+            <select id="csvCategory">
+              <option value="uncategorized">未分类条目</option>
+              <option value="company">公司</option>
+              <option value="personal">个人</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;align-items:center">
+            <button class="primary-btn" id="csvImportBtn">&#128229; 选择 CSV 文件导入</button>
+            <span class="logo-tip-text" id="csvHint">自动识别表头，跳过重复条目</span>
+          </div>
+          <input type="file" id="csvFile" accept=".csv,text/csv" style="display:none">
+        </div>
+
         <div class="settings-card" style="text-align:center">
           <img src="assets/logo.svg" style="width:48px;height:48px;margin-bottom:8px">
-          <h3>SecurePass <span id="aboutVer">v2.1.0</span></h3>
+          <h3>SecurePass <span id="aboutVer">v2.2.0</span></h3>
           <p style="margin:6px 0 0">macOS / Windows 本地加密密码管家<br>作者 ID：<b style="color:var(--blue)">&copy;JohnJHZhang</b></p>
           <div class="about-links">
             <a href="#" id="aboutGithub">GitHub 主页</a>
@@ -343,7 +401,8 @@
       <div class="field">
         <label>密码</label>
         <div class="pwd-row">
-          <input type="text" id="f_password" placeholder="密码">
+          <input type="password" id="f_password" placeholder="密码">
+          <button class="ghost-btn eye-btn" id="f_pwdEye" title="显示 / 隐藏">&#128065;</button>
           <button class="ghost-btn" id="f_genBtn" title="生成强密码">&#9889;</button>
         </div>
         <div class="strength-bar"><i id="f_bar"></i></div>
@@ -381,6 +440,21 @@
   <div class="modal">
     <div class="modal-head"><h3 id="licModalTitle">新增许可证</h3></div>
     <div class="modal-body">
+      <!-- 智能粘贴识别 -->
+      <div class="smart-paste">
+        <div class="sp-head">
+          <span>&#128220; 智能粘贴识别</span>
+          <button type="button" class="mini-btn" id="l_pasteToggle">展开 ▾</button>
+        </div>
+        <div class="sp-body" id="l_pasteBody" style="display:none">
+          <textarea id="l_pasteText" rows="4" placeholder="把密钥信息整段粘贴到这里，例如：&#10;平台：OpenAI&#10;API Key：sk-xxxxxxxxxxxx&#10;Token：eyJhbGciOiJIUzI1NiIs...&#10;激活码：XXXX-XXXX-XXXX-XXXX&#10;到期日期：2027-01-01&#10;备注：个人额度"></textarea>
+          <div class="sp-actions">
+            <button type="button" class="mini-btn" id="l_pasteParse">&#10024; 识别并填充</button>
+            <button type="button" class="mini-btn" id="l_pasteClear">清空</button>
+            <span class="logo-tip-text" id="l_pasteHint">支持「字段：值」、key=value、日期自动识别</span>
+          </div>
+        </div>
+      </div>
       <div class="field">
         <label>平台 / 网站名称 *</label>
         <input type="text" id="l_platform" placeholder="如：OpenAI、阿里云、Adobe">
@@ -389,6 +463,7 @@
         <label>API 密钥</label>
         <div class="pwd-row">
           <input type="text" id="l_apikey" placeholder="API Key">
+          <button class="ghost-btn eye-btn" data-eye-for="l_apikey" title="显示 / 隐藏">&#128065;</button>
           <button class="ghost-btn" data-copyfield="l_apikey" title="复制">&#128203;</button>
         </div>
       </div>
@@ -396,6 +471,7 @@
         <label>令牌 Token</label>
         <div class="pwd-row">
           <input type="text" id="l_token" placeholder="Access Token / Secret">
+          <button class="ghost-btn eye-btn" data-eye-for="l_token" title="显示 / 隐藏">&#128065;</button>
           <button class="ghost-btn" data-copyfield="l_token" title="复制">&#128203;</button>
         </div>
       </div>
@@ -403,6 +479,7 @@
         <label>激活码</label>
         <div class="pwd-row">
           <input type="text" id="l_code" placeholder="License / 激活码">
+          <button class="ghost-btn eye-btn" data-eye-for="l_code" title="显示 / 隐藏">&#128065;</button>
           <button class="ghost-btn" data-copyfield="l_code" title="复制">&#128203;</button>
         </div>
       </div>
@@ -437,6 +514,21 @@
   <div class="modal">
     <div class="modal-head"><h3 id="expModalTitle">新增收件人</h3></div>
     <div class="modal-body">
+      <!-- 智能粘贴识别 -->
+      <div class="smart-paste">
+        <div class="sp-head">
+          <span>&#128220; 智能粘贴识别</span>
+          <button type="button" class="mini-btn" id="x_pasteToggle">展开 ▾</button>
+        </div>
+        <div class="sp-body" id="x_pasteBody" style="display:none">
+          <textarea id="x_pasteText" rows="4" placeholder="把收货信息整段粘贴到这里，例如：&#10;收件人：张三&#10;联系电话：13800138000&#10;所在地区：广东省 深圳市 南山区&#10;详细地址：科技园路 1 号 A 栋 1201&#10;标签：公司"></textarea>
+          <div class="sp-actions">
+            <button type="button" class="mini-btn" id="x_pasteParse">&#10024; 识别并填充</button>
+            <button type="button" class="mini-btn" id="x_pasteClear">清空</button>
+            <span class="logo-tip-text" id="x_pasteHint">支持「字段：值」、key=value、地址自动识别</span>
+          </div>
+        </div>
+      </div>
       <div class="row2">
         <div class="field">
           <label>收件人 *</label>

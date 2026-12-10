@@ -1,5 +1,5 @@
 /* =========================================================================
- * SecurePass  app.js   主程序逻辑  v2.1.0
+ * SecurePass  app.js   主程序逻辑  v2.2.0
  *   - 内置加密数据库 (localStorage 持久化)
  *   - 锁定 / 解锁 (PBKDF2 派生主密钥)
  *   - 密码库 CRUD + 密码强度检测 + 平台Logo + 同平台归并下拉
@@ -10,7 +10,7 @@
   'use strict';
   const C = window.Crypto;
   const $ = id => document.getElementById(id);
-  const APP_VERSION = 'v2.1.0';
+  const APP_VERSION = 'v2.2.0';
 
   // 平台标识：macOS 标题栏需为交通灯预留左侧空间，修复 logo 被遮挡的重叠 BUG
   (function detectPlatform() {
@@ -27,6 +27,7 @@
   const AUTH_KEY = 'securepass_auth_v1';   // 验证信息
   const CFG_KEY = 'securepass_cfg_v1';     // {defaultAlgo, categories}
   const CAT_KEY = 'securepass_cats_v1';    // 自定义分类 [{id,name}]
+  const GUARD_KEY = 'securepass_guard_v1'; // 登录失败计数/锁定截止 {fails,until}
 
   /* ---------------- 运行时状态 ---------------- */
   let masterKey = null;
@@ -35,7 +36,7 @@
   let expresses = [];   // 快递收件人
   let cfg = { defaultAlgo: 'AES-256' };
   let categories = [];  // 自定义分类 [{id,name}]
-  let currentCat = 'all'; // 当前密码库分类：all/company/personal/自定义id
+  let currentCat = 'uncategorized'; // 当前密码库分类：uncategorized/company/personal/自定义id
   let editingId = null, editingLicId = null, editingExpId = null;
   let genType = 'random';
   let unStyle = 'nickname';
@@ -74,16 +75,94 @@
   }
   function saveCategories() { localStorage.setItem(CAT_KEY, JSON.stringify(categories)); }
   function catName(id) {
+    if (id === 'uncategorized') return '未分类条目';
     if (id === 'company') return '公司';
     if (id === 'personal') return '个人';
     const c = categories.find(x => x.id === id);
-    return c ? c.name : '未分类';
+    return c ? c.name : '未分类条目';
   }
 
   /* =========================================================================
    * 锁定 / 解锁
    * ========================================================================= */
   function isInitialized() { return !!localStorage.getItem(AUTH_KEY); }
+
+  /* ---------------- 登录防暴力锁定 ---------------- */
+  const MAX_FAILS = 3;             // 连续失败次数上限
+  const LOCK_MINUTES = 10;         // 锁定时长（分钟）
+  const LOCK_MS = LOCK_MINUTES * 60 * 1000;
+
+  // 失败计数与锁定截止时间持久化在本地：即使重启应用也无法绕过锁定
+  function getGuard() {
+    let g = { fails: 0, until: 0 };
+    try { g = Object.assign(g, JSON.parse(localStorage.getItem(GUARD_KEY) || '{}')); } catch {}
+    return g;
+  }
+  function setGuard(g) { localStorage.setItem(GUARD_KEY, JSON.stringify(g)); }
+  function remainingLockMs() {
+    const g = getGuard();
+    return g.until && g.until > Date.now() ? g.until - Date.now() : 0;
+  }
+  function isLockedOut() { return remainingLockMs() > 0; }
+
+  function fmtCountdown(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(total / 60), s = total % 60;
+    return `${pad2(m)}:${pad2(s)}`;
+  }
+
+  // 开始/刷新倒计时显示
+  let lockoutTimer = null;
+  function startLockoutCountdown() {
+    const total = LOCK_MS;
+    const box = $('lockLockout'), cnt = $('lkCountdown'), bar = $('lkBar');
+    if (!box) return;
+    // 只在「初始化解锁」模式才需要展示密码输入，首次创建密码不锁
+    $('lkFailCount').textContent = MAX_FAILS;
+    box.style.display = 'flex';
+    $('lockBox').classList.add('locked');
+    $('lockInput').disabled = true;
+    $('lockInput2').disabled = true;
+    $('lockBtn').disabled = true;
+
+    const tick = () => {
+      const left = remainingLockMs();
+      if (left <= 0) {
+        clearInterval(lockoutTimer); lockoutTimer = null;
+        box.style.display = 'none';
+        $('lockBox').classList.remove('locked');
+        $('lockInput').disabled = false;
+        $('lockInput2').disabled = false;
+        $('lockBtn').disabled = false;
+        $('lockErr').textContent = '';
+        setGuard({ fails: 0, until: 0 });
+        $('lockHint').innerHTML = '锁定已解除，请重新输入密码';
+        $('lockInput').value = '';
+        $('lockInput').focus();
+        return;
+      }
+      cnt.textContent = fmtCountdown(left);
+      bar.style.width = Math.max(0, Math.min(100, (left / total) * 100)) + '%';
+    };
+    tick();
+    clearInterval(lockoutTimer);
+    lockoutTimer = setInterval(tick, 1000);
+  }
+
+  // 记录一次失败，返回剩余可尝试次数
+  function recordFail() {
+    const g = getGuard();
+    g.fails = (g.fails || 0) + 1;
+    if (g.fails >= MAX_FAILS) {
+      g.until = Date.now() + LOCK_MS;
+      setGuard(g);
+      startLockoutCountdown();
+      return 0;
+    }
+    setGuard(g);
+    return MAX_FAILS - g.fails;
+  }
+  function clearFail() { setGuard({ fails: 0, until: 0 }); }
 
   function setupLockUI() {
     const initialized = isInitialized();
@@ -96,10 +175,26 @@
     $('lockInput').value = '';
     $('lockInput2').value = '';
     $('lockErr').textContent = '';
+    $('lockLockout').style.display = 'none';
+
+    // 若之前已触发锁定，重新进入时继续倒计时（重启也无法绕过）
+    if (initialized && isLockedOut()) {
+      startLockoutCountdown();
+      return;
+    }
+    // 已初始化且有过失败记录时，提示剩余次数
+    const g = getGuard();
+    if (initialized && g.fails > 0 && g.fails < MAX_FAILS) {
+      $('lockErrorWarn').textContent = `已失败 ${g.fails} 次，再失败 ${MAX_FAILS - g.fails} 次将锁定 ${LOCK_MINUTES} 分钟`;
+    } else {
+      $('lockErrorWarn').textContent = '';
+    }
     setTimeout(() => $('lockInput').focus(), 100);
   }
 
   async function handleUnlock() {
+    if (isInitialized() && isLockedOut()) { startLockoutCountdown(); return; }
+
     const pwd = $('lockInput').value;
     const err = $('lockErr');
     err.textContent = '';
@@ -111,10 +206,12 @@
       if (pwd !== pwd2) { err.textContent = '两次输入不一致'; return; }
       const { keyBytes, saltB64 } = await C.deriveKey(pwd);
       masterKey = keyBytes;
+      sessionPassword = pwd;   // 仅内存保留，供「复用主密码」导出使用
       const verifier = await C.encrypt('AES-256', 'SECUREPASS_OK', masterKey);
       localStorage.setItem(AUTH_KEY, JSON.stringify({ salt: saltB64, verifier }));
       entries = []; licenses = []; expresses = [];
       saveAll();
+      clearFail();
       enterApp();
     } else {
       const auth = JSON.parse(localStorage.getItem(AUTH_KEY));
@@ -123,18 +220,29 @@
         const check = await C.decrypt(auth.verifier, keyBytes);
         if (check !== 'SECUREPASS_OK') throw new Error();
         masterKey = keyBytes;
+        sessionPassword = pwd;   // 仅内存保留，供「复用主密码」导出使用
+        clearFail();
+        $('lockErrorWarn').textContent = '';
         loadAll();
         enterApp();
       } catch {
-        err.textContent = '密码错误，请重试';
-        $('lockInput').value = '';
-        $('lockInput').focus();
+        const left = recordFail();
+        if (left > 0) {
+          err.textContent = '密码错误，请重试';
+          $('lockErrorWarn').textContent = `已失败 ${getGuard().fails} 次，再失败 ${left} 次将锁定 ${LOCK_MINUTES} 分钟`;
+          $('lockInput').value = '';
+          $('lockInput').focus();
+        } else {
+          err.textContent = '';
+          $('lockInput').value = '';
+        }
       }
     }
   }
 
   function lockNow() {
     masterKey = null;
+    sessionPassword = '';
     entries = []; licenses = []; expresses = [];
     $('app').classList.remove('show');
     $('lockScreen').style.display = 'flex';
@@ -210,7 +318,7 @@
         if (act.trim().toUpperCase() === 'DEL') {
           if (!confirm(`确定删除分类「${c.name}」？`)) return;
           categories = categories.filter(x => x.id !== c.id);
-          if (currentCat === c.id) currentCat = 'all';
+          if (currentCat === c.id) currentCat = 'uncategorized';
           if (masterKey) {
             (async () => {
               for (const en of entries) {
@@ -226,19 +334,20 @@
         }
       };
     });
-    // 绑定内置分类点击
-    document.querySelectorAll('.vault-sub[data-cat="all"], .vault-sub[data-cat="company"], .vault-sub[data-cat="personal"]')
+    // 绑定内置分类点击（全部由顶层「密码库」承载，二级菜单只列具体分类）
+    document.querySelectorAll('.vault-sub[data-cat="uncategorized"], .vault-sub[data-cat="company"], .vault-sub[data-cat="personal"]')
       .forEach(sub => { sub.onclick = () => switchCategory(sub.dataset.cat); });
     updateCategoryCounts();
   }
 
   function updateCategoryCounts() {
-    const counts = { all: entries.length, company: 0, personal: 0 };
+    const counts = { all: entries.length, uncategorized: 0, company: 0, personal: 0 };
     entries.forEach(e => {
-      const c = e.category || 'personal';
+      // 无 category 字段视为未分类
+      const c = e.category || 'uncategorized';
       counts[c] = (counts[c] || 0) + 1;
     });
-    const map = { all: 'catAllCount', company: 'catCompanyCount', personal: 'catPersonalCount' };
+    const map = { uncategorized: 'catUncatCount', company: 'catCompanyCount', personal: 'catPersonalCount' };
     Object.keys(map).forEach(k => { const el = $(map[k]); if (el) el.textContent = counts[k] || 0; });
     document.querySelectorAll('#customCatList [data-count]').forEach(el => {
       el.textContent = counts[el.getAttribute('data-count')] || 0;
@@ -248,7 +357,7 @@
   function switchCategory(cat) {
     currentCat = cat;
     document.querySelectorAll('.vault-sub[data-cat]').forEach(s => s.classList.toggle('active', s.dataset.cat === cat));
-    const title = cat === 'all' ? '全部条目' : catName(cat);
+    const title = catName(cat);
     $('vaultTitle').textContent = '密码库 · ' + title;
     $('vaultSub').textContent = '当前分类：' + title + '　·　所有字段以密文形式存储于内置加密数据库';
     renderVault();
@@ -272,7 +381,7 @@
   function refreshCategoryOptions(selected) {
     const sel = $('f_category');
     if (!sel) return;
-    sel.innerHTML = `<option value="company">公司</option><option value="personal">个人</option>` +
+    sel.innerHTML = `<option value="uncategorized">未分类条目</option><option value="company">公司</option><option value="personal">个人</option>` +
       categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
     if (selected) sel.value = selected;
   }
@@ -297,11 +406,9 @@
     $('platformList').innerHTML = platSet.map(p => `<option value="${esc(p)}">`).join('');
 
     let shown = decoded.filter(r => {
-      // 分类筛选
-      if (currentCat !== 'all') {
-        const c = r.category || 'personal';
-        if (c !== currentCat) return false;
-      }
+      // 分类筛选（无 category 字段的旧数据归入「未分类条目」）
+      const c = r.category || 'uncategorized';
+      if (c !== currentCat) return false;
       if (algoF && r.algo !== algoF && !(algoF === 'SM4' && r.algo === 'SM1')) return false;
       if (!kw) return true;
       return [r.platform, r.account, r.email, r.phone, r.note]
@@ -429,25 +536,54 @@
       ['加密算法', r.algo === 'SM1' ? 'SM1（回退 SM4）' : r.algo],
     ];
     $('viewTitle').textContent = r.platform;
-    renderViewRows(rows, { pwdKey: '密码', strength: st, pwdVal: r.password });
+    renderViewRows(rows, { secretKeys: ['密码'], strength: st, strengthKey: '密码' });
     $('viewModal').classList.add('show');
   }
 
+  /**
+   * 渲染详情行
+   * extra.secretKeys   需要默认隐藏并可切换显隐的字段名数组
+   * extra.strength     强度对象 {percent,color,level}
+   * extra.strengthKey  在哪一行下方显示强度条
+   */
   function renderViewRows(rows, extra) {
     extra = extra || {};
+    const secretKeys = extra.secretKeys || [];
     $('viewBody').innerHTML = rows.map(([k, v]) => {
-      const show = (v || v === 0) ? v : '—';
-      const isPwd = extra.pwdKey && k === extra.pwdKey;
+      const has = (v || v === 0) ? true : false;
+      const show = has ? v : '—';
+      const isSecret = has && secretKeys.includes(k);
+      const isStrength = extra.strength && extra.strengthKey === k && has;
       return `<div class="field">
         <label>${k}</label>
         <div class="pwd-row">
-          <input type="text" value="${esc(String(show))}" readonly style="background:var(--blue-softer)">
-          ${v ? `<button class="ghost-btn" data-copy="${esc(String(v))}">&#128203;</button>` : ''}
+          <input type="${isSecret ? 'password' : 'text'}" value="${esc(String(show))}" readonly style="background:var(--blue-softer)"${isSecret ? ' data-secret="1"' : ''}>
+          ${isSecret ? `<button class="ghost-btn eye-btn" data-eye="1" title="显示 / 隐藏">&#128065;</button>` : ''}
+          ${has ? `<button class="ghost-btn" data-copy="${esc(String(v))}" title="复制">&#128203;</button>` : ''}
         </div>
-        ${isPwd && extra.pwdVal ? `<div class="strength-bar"><i style="width:${extra.strength.percent}%;background:${extra.strength.color}"></i></div><div style="font-size:12px;color:var(--text-sub);margin-top:5px">强度：<b style="color:${extra.strength.color}">${extra.strength.level}</b></div>` : ''}
+        ${isStrength ? `<div class="strength-bar"><i style="width:${extra.strength.percent}%;background:${extra.strength.color}"></i></div><div style="font-size:12px;color:var(--text-sub);margin-top:5px">强度：<b style="color:${extra.strength.color}">${extra.strength.level}</b></div>` : ''}
       </div>`;
     }).join('');
     $('viewBody').querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copy(b.getAttribute('data-copy')));
+    bindEyeButtons($('viewBody'));
+  }
+
+  /* ---------------- 密码显隐切换（通用） ---------------- */
+  // 给一组眼睛按钮绑定「明文 ⇄ 星号」切换
+  function bindEyeButtons(scope) {
+    (scope || document).querySelectorAll('[data-eye]').forEach(btn => {
+      if (btn.dataset.eyeBound) return;
+      btn.dataset.eyeBound = '1';
+      btn.onclick = e => {
+        e.stopPropagation();
+        const input = btn.parentElement.querySelector('input');
+        if (!input) return;
+        const hidden = input.type === 'password';
+        input.type = hidden ? 'text' : 'password';
+        btn.classList.toggle('on', hidden);
+        btn.title = hidden ? '隐藏密码' : '显示密码';
+      };
+    });
   }
 
   /* ---------------- 新增 / 编辑 密码条目 ---------------- */
@@ -461,6 +597,10 @@
   function openEntry(id) {
     editingId = id || null;
     $('entryModalTitle').textContent = id ? '编辑条目' : '新增条目';
+    // 每次打开都回到「隐藏」状态，避免上次明文残留
+    $('f_password').type = 'password';
+    $('f_pwdEye').classList.remove('on');
+    $('f_pwdEye').title = '显示 / 隐藏';
     refreshCategoryOptions();
     if (id) {
       const e = entries.find(x => x.id === id);
@@ -472,14 +612,14 @@
         $('f_phone').value = r.phone || '';
         $('f_note').value = r.note || '';
         $('f_algo').value = r.algo || cfg.defaultAlgo;
-        $('f_category').value = r.category || 'personal';
+        $('f_category').value = r.category || 'uncategorized';
         setLogoPreview(r.logo, (r.platform || '?').charAt(0).toUpperCase());
         updateFieldStrength();
       });
     } else {
       ['f_platform','f_account','f_password','f_email','f_phone','f_note','f_pasteText'].forEach(k => { if ($(k)) $(k).value = ''; });
       $('f_algo').value = cfg.defaultAlgo;
-      $('f_category').value = (currentCat !== 'all') ? currentCat : 'personal';
+      $('f_category').value = currentCat || 'uncategorized';
       setLogoPreview('', '?');
       updateFieldStrength();
     }
@@ -500,7 +640,7 @@
       note: $('f_note').value.trim(),
     };
     const algo = $('f_algo').value;
-    const category = $('f_category').value || 'personal';
+    const category = $('f_category').value || 'uncategorized';
     const enc = await encGeneric(raw, F_PWD, algo, { logo: currentLogo || '', category });
     enc.strength = C.checkStrength(raw.password || '');
     if (editingId) entries[entries.findIndex(x => x.id === editingId)] = enc;
@@ -579,12 +719,18 @@
       ['到期日期', r.expire],
       ['备注', r.note],
       ['加密算法', algoLabel(r.algo)],
-    ]);
+    ], { secretKeys: ['API 密钥', '令牌 Token', '激活码'] });
     $('viewModal').classList.add('show');
   }
   function openLic(id) {
     editingLicId = id || null;
     $('licModalTitle').textContent = id ? '编辑许可证' : '新增许可证';
+    // 重置密钥字段为隐藏
+    document.querySelectorAll('[data-eye-for]').forEach(btn => {
+      const input = $(btn.getAttribute('data-eye-for'));
+      if (input) input.type = 'password';
+      btn.classList.remove('on'); btn.title = '显示 / 隐藏';
+    });
     if (id) {
       decGeneric(licenses.find(x => x.id === id), F_LIC).then(r => {
         $('l_platform').value = r.platform || '';
@@ -599,6 +745,7 @@
       ['l_platform','l_apikey','l_token','l_code','l_expire','l_note'].forEach(k => $(k).value = '');
       $('l_algo').value = cfg.defaultAlgo;
     }
+    if ($('l_pasteText')) { $('l_pasteText').value = ''; $('l_pasteBody').style.display = 'none'; $('l_pasteToggle').textContent = '展开 ▾'; $('l_pasteHint').textContent = '支持「字段：值」、key=value、日期自动识别'; }
     $('licModal').classList.add('show');
     setTimeout(() => $('l_platform').focus(), 100);
   }
@@ -688,6 +835,7 @@
       ['x_name','x_phone','x_region','x_address','x_tag','x_note'].forEach(k => $(k).value = '');
       $('x_algo').value = cfg.defaultAlgo;
     }
+    if ($('x_pasteText')) { $('x_pasteText').value = ''; $('x_pasteBody').style.display = 'none'; $('x_pasteToggle').textContent = '展开 ▾'; $('x_pasteHint').textContent = '支持「字段：值」、key=value、地址自动识别'; }
     $('expModal').classList.add('show');
     setTimeout(() => $('x_name').focus(), 100);
   }
@@ -775,6 +923,307 @@
   }
 
   /* =========================================================================
+   * 加密 Excel 离线备份
+   * ========================================================================= */
+  // 记住本次登录的主密码（仅在内存中，用于「复用主密码」选项）
+  let sessionPassword = '';
+  let lastExportPath = '';
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function backupFileName() {
+    const d = new Date();
+    return `密码备份_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}.xlsx`;
+  }
+  function catLabelOf(e) {
+    if (!e.category || e.category === 'uncategorized') return '未分类';
+    if (e.category === 'company') return '公司';
+    if (e.category === 'personal') return '个人';
+    const c = categories.find(x => x.id === e.category);
+    return c ? c.name : '未分类';
+  }
+  function fmtTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  async function buildExportRows() {
+    const list = [];
+    for (const e of entries) list.push(await decGeneric(e, F_PWD));
+    return list;
+  }
+
+  async function exportEncryptedXlsx() {
+    if (!window.spAPI || !window.spAPI.exportXlsx) {
+      toast('当前环境不支持导出，请在桌面客户端中使用'); return;
+    }
+    if (entries.length === 0) { toast('还没有密码条目可导出'); return; }
+
+    // 1) 确定打开密码
+    const useMaster = $('xlUseMaster').checked;
+    let pwd = '';
+    if (useMaster) {
+      if (!sessionPassword) {
+        pwd = prompt('为确认身份，请输入当前解锁主密码：') || '';
+        if (!pwd) { toast('已取消导出'); return; }
+        // 校验主密码是否正确，避免导出后用错密码
+        try {
+          const auth = JSON.parse(localStorage.getItem(AUTH_KEY));
+          const { keyBytes } = await C.deriveKey(pwd, auth.salt);
+          const chk = await C.decrypt(auth.verifier, keyBytes);
+          if (chk !== 'SECUREPASS_OK') throw new Error();
+        } catch { toast('主密码错误，已取消导出'); return; }
+      } else {
+        pwd = sessionPassword;
+      }
+    } else {
+      pwd = $('xlPwd').value;
+      if (!pwd) { $('xlPwd').focus(); toast('请先设置备份打开密码'); return; }
+      if (pwd.length < 6) { toast('备份密码建议至少 6 位'); return; }
+      const pwd2 = prompt('请再次输入备份打开密码确认：');
+      if (pwd2 === null) return;
+      if (pwd2 !== pwd) { toast('两次输入的备份密码不一致'); return; }
+    }
+
+    const btn = $('xlExportBtn');
+    const oldTxt = btn.textContent;
+    btn.disabled = true; btn.textContent = '正在加密导出…';
+
+    try {
+      const decoded = await buildExportRows();
+      // 表头顺序固定，便于后续 Excel 统计
+      const headers = [
+        { header: '平台 / 网站', key: 'platform', width: 22 },
+        { header: '分类', key: 'categoryLabel', width: 14 },
+        { header: '账号', key: 'account', width: 24 },
+        { header: '密码', key: 'password', width: 24 },
+        { header: '邮箱', key: 'email', width: 26 },
+        { header: '手机号码', key: 'phone', width: 16 },
+        { header: '加密算法', key: 'algoLabel', width: 12 },
+        { header: '备注', key: 'note', width: 30 },
+        { header: '更新时间', key: 'updatedAt', width: 18 }
+      ];
+      const rows = decoded.map(r => ({
+        platform: r.platform || '',
+        categoryLabel: catLabelOf({ category: r.category }),
+        account: r.account || '',
+        password: r.password || '',
+        email: r.email || '',
+        phone: r.phone || '',
+        algoLabel: r.algo === 'SM1' ? 'SM1→SM4' : (r.algo || ''),
+        note: r.note || '',
+        updatedAt: fmtTime(r.updated)
+      }));
+
+      const res = await window.spAPI.exportXlsx({
+        rows, headers,
+        sheetName: '账号备份',
+        password: pwd,
+        defaultName: backupFileName()
+      });
+
+      if (!res || !res.ok) {
+        if (res && res.stage === 'cancel') { toast('已取消导出'); return; }
+        // 容错提示：文件占用 / 权限 / 磁盘空间等
+        alert('导出失败\n\n' + ((res && res.message) || '未知错误') +
+          (res && res.code ? `\n\n错误码：${res.code}` : '') +
+          '\n\n建议：关闭已打开的 Excel 文件后重试，或换一个保存位置。');
+        $('xlHint').textContent = '导出失败：' + ((res && res.message) || '未知错误');
+        return;
+      }
+
+      lastExportPath = res.path || '';
+      $('xlOpenFolderBtn').style.display = '';
+      $('xlHint').textContent = `已导出 ${res.count} 条 · ${(res.bytes / 1024).toFixed(1)} KB · ${res.name}`;
+      toast(`已导出加密 Excel：${res.name}`);
+    } catch (err) {
+      alert('导出过程出错：' + (err && err.message ? err.message : err) + '\n\n请重试，或改用「导出 JSON 备份」。');
+    } finally {
+      btn.disabled = false; btn.textContent = oldTxt;
+    }
+  }
+
+
+  /* =========================================================================
+   * 浏览器密码 CSV 导入（Chrome / Edge / Brave / Opera / Safari / 1Password）
+   * ========================================================================= */
+  // RFC 4180 CSV 解析：支持引号包裹、内嵌逗号/换行/双写转义引号
+  function parseCSV(text) {
+    const rows = [];
+    let row = [], field = '', inQuotes = false;
+    // 去掉 UTF-8 BOM
+    const s = String(text || '').replace(/^\uFEFF/, '');
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (s[i + 1] === '"') { field += '"'; i++; }  // "" → "
+          else inQuotes = false;
+        } else field += ch;
+      } else {
+        if (ch === '"') inQuotes = true;
+        else if (ch === ',') { row.push(field); field = ''; }
+        else if (ch === '\r') { /* 忽略，由 \n 处理 */ }
+        else if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+        else field += ch;
+      }
+    }
+    // 收尾最后一个字段/行
+    if (field.length || row.length) { row.push(field); rows.push(row); }
+    return rows.filter(r => r.some(c => String(c).trim() !== ''));
+  }
+
+  // 表头别名 → 内部字段
+  const CSV_HEADER_ALIAS = {
+    platform: ['name', 'title', 'url', 'website', 'site', 'platform', 'login_uri', 'origin',
+               '网站', '名称', '平台', '网址', '应用', '登录地址'],
+    account:  ['username', 'login', 'user', 'account', 'login_username', '用户名', '账号', '登录名'],
+    password: ['password', 'pass', 'pwd', 'login_password', '密码', '口令'],
+    note:     ['note', 'notes', 'remark', 'comments', '备注', '说明', '描述']
+  };
+
+  function matchCsvHeader(h) {
+    const s = String(h || '').trim().toLowerCase().replace(/^\uFEFF/, '');
+    for (const field of Object.keys(CSV_HEADER_ALIAS)) {
+      if (CSV_HEADER_ALIAS[field].some(a => a === s)) return field;
+    }
+    return null;
+  }
+
+  // 知名品牌的标准写法（避免 github → Github 这类大小写不一致）
+  const BRAND_NAME = {
+    github: 'GitHub', google: 'Google', gmail: 'Gmail', microsoft: 'Microsoft', apple: 'Apple',
+    amazon: 'Amazon', facebook: 'Facebook', twitter: 'Twitter', instagram: 'Instagram',
+    linkedin: 'LinkedIn', dropbox: 'Dropbox', adobe: 'Adobe', openai: 'OpenAI', netflix: 'Netflix',
+    spotify: 'Spotify', paypal: 'PayPal', youtube: 'YouTube', reddit: 'Reddit', zoom: 'Zoom',
+    slack: 'Slack', notion: 'Notion', figma: 'Figma', discord: 'Discord', telegram: 'Telegram',
+    taobao: '淘宝', alipay: '支付宝', jd: '京东', weibo: '微博', bilibili: '哔哩哔哩',
+    qq: 'QQ', baidu: '百度', tencent: '腾讯', aliyun: '阿里云', alibaba: '阿里巴巴',
+    weixin: '微信', wechat: '微信', zhihu: '知乎', douyin: '抖音', xiaomi: '小米',
+    messenger: 'Telegram', whatsapp: 'WhatsApp', line: 'LINE', skype: 'Skype',
+    '163': '网易', netease: '网易', ctrip: '携程', meituan: '美团', pinduoduo: '拼多多',
+    sogou: '搜狗', ximalaya: '喜马拉雅', youku: '优酷', iqiyi: '爱奇艺'
+  };
+  // 常见子域前缀，识别平台时应剥离
+  const SUBDOMAIN_PREFIX = /^(accounts|login|auth|signin|sign-in|www|mail|my|secure|sso|id|passport|member|user)\./i;
+
+  // 从 URL / 域名 / Android 包名 推导可读平台名
+  function platformFromUrl(u) {
+    const s = String(u || '').trim();
+    if (!s) return '';
+
+    // 0) 先识别 Android 应用包名：com.tencent.mm / org.telegram.messenger
+    //    特征是以 com./org./net./io./cn./me. 开头且至少 3 段（真实域名不会以 com. 打头）
+    if (/^(com|org|net|io|cn|me|edu|gov)\.[a-z0-9_]+(\.[a-z0-9_]+)+$/i.test(s)) {
+      const seg = s.split('.').filter(Boolean).map(x => x.toLowerCase());
+      // 从后往前找第一个能命中品牌表的分段（tencent、telegram 都能命中）
+      for (let i = seg.length - 1; i >= 1; i--) {
+        if (BRAND_NAME[seg[i]]) return BRAND_NAME[seg[i]];
+      }
+      // 都不命中：取末段；末段过短（如 mm、app）则取倒数第二段
+      const last = seg[seg.length - 1];
+      const pick = last.length <= 2 && seg.length >= 3 ? seg[seg.length - 2] : last;
+      return pick.charAt(0).toUpperCase() + pick.slice(1);
+    }
+
+    // 1) 提取主机名（去掉协议、路径、查询、端口）
+    let host = '';
+    const m = s.match(/^(?:https?:\/\/)?([^\/\s?#]+)/i);
+    if (m) host = m[1].replace(/:\d+$/, '').replace(/^www\./i, '').toLowerCase();
+
+    // 判断是否为合法域名
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host) && /\.[a-z]{2,}$/i.test(host)) {
+      const parts = host.split('.');
+      // 2) 从右往左找「注册域名主体」：跳过公共后缀
+      const PUBLIC_SUFFIX2 = ['com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn', 'co.uk', 'co.jp', 'com.hk', 'com.tw'];
+      const tail2 = parts.slice(-2).join('.');
+      let core;
+      if (PUBLIC_SUFFIX2.includes(tail2) && parts.length >= 3) {
+        core = parts[parts.length - 3];
+      } else {
+        core = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+      }
+      // 3) 优先用品牌标准名
+      if (BRAND_NAME[core]) return BRAND_NAME[core];
+      // 4) 无品牌映射：返回剥离子域前缀后的主机名
+      const cleaned = host.replace(SUBDOMAIN_PREFIX, '');
+      const segCore = cleaned.split('.')[0];
+      if (BRAND_NAME[segCore]) return BRAND_NAME[segCore];
+      return cleaned;
+    }
+
+    return s;
+  }
+
+  async function importBrowserCsv(file) {
+    let text = '';
+    try { text = await file.text(); }
+    catch { toast('读取文件失败'); return; }
+
+    const rows = parseCSV(text);
+    if (rows.length < 2) { alert('CSV 文件为空或格式不正确。\n\n请确认导出的是浏览器密码 CSV，且至少包含表头与一行数据。'); return; }
+
+    // 识别表头（第一行）
+    const header = rows[0].map(matchCsvHeader);
+    if (!header.includes('password')) {
+      alert('未识别到密码列。\n\n请确认这份 CSV 是浏览器导出的密码文件（表头应包含 name/url、username、password 等）。');
+      return;
+    }
+
+    const col = {};
+    header.forEach((f, i) => { if (f && col[f] === undefined) col[f] = i; });
+    const get = (r, f) => (col[f] !== undefined ? String(r[col[f]] ?? '').trim() : '');
+
+    // 现有条目的去重索引：platform + account 小写
+    const existKey = new Set();
+    for (const e of entries) {
+      const d = await decGeneric(e, F_PWD);
+      existKey.add((platKey(d.platform) + '\u0000' + (d.account || '').toLowerCase()));
+    }
+
+    const category = $('csvCategory').value || 'uncategorized';
+    const algo = cfg.defaultAlgo;
+    let added = 0, skippedDup = 0, skippedEmpty = 0;
+
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      const pwd = get(r, 'password');
+      const account = get(r, 'account');
+      const rawPlatform = get(r, 'platform');
+      const platform = platformFromUrl(rawPlatform);
+
+      if (!pwd || !platform) { skippedEmpty++; continue; }
+      const key = platKey(platform) + '\u0000' + account.toLowerCase();
+      if (existKey.has(key)) { skippedDup++; continue; }
+      existKey.add(key);
+
+      const raw = {
+        id: 'e_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+        platform,
+        account,
+        password: pwd,
+        email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account) ? account : '',
+        phone: '',
+        note: get(r, 'note') || (rawPlatform && rawPlatform !== platform ? '来源：' + rawPlatform : '')
+      };
+      const enc = await encGeneric(raw, F_PWD, algo, { logo: '', category });
+      enc.strength = C.checkStrength(pwd);
+      entries.push(enc);
+      added++;
+    }
+
+    if (added > 0) { saveDB(); renderCategoryMenu(); renderVault(); }
+
+    const parts = [`成功导入 ${added} 条`];
+    if (skippedDup) parts.push(`跳过重复 ${skippedDup} 条`);
+    if (skippedEmpty) parts.push(`跳过无效 ${skippedEmpty} 条`);
+    $('csvHint').textContent = parts.join(' · ');
+    alert('浏览器密码导入完成\n\n' + parts.join('\n') +
+      (added ? `\n\n已归入「${catName(category)}」，可在密码库中查看。` : ''));
+    if (added) toast(`已导入 ${added} 条密码`);
+  }
+
+  /* =========================================================================
    * 导入 / 导出 / 清空 / 改密
    * ========================================================================= */
   function exportBackup() {
@@ -812,7 +1261,7 @@
   function clearAll() {
     if (!confirm('⚠️ 将永久删除所有数据与解锁密码设置，无法恢复！确定清空？')) return;
     if (!confirm('请再次确认：所有数据将被彻底清除。')) return;
-    [DB_KEY, LIC_KEY, EXP_KEY, AUTH_KEY, CFG_KEY, CAT_KEY].forEach(k => localStorage.removeItem(k));
+    [DB_KEY, LIC_KEY, EXP_KEY, AUTH_KEY, CFG_KEY, CAT_KEY, GUARD_KEY].forEach(k => localStorage.removeItem(k));
     toast('已清空全部数据');
     setTimeout(() => location.reload(), 700);
   }
@@ -836,7 +1285,8 @@
     const decX = []; for (const e of expresses) decX.push(await decGeneric(e, F_EXP, oldKey));
     const { keyBytes: newKey, saltB64 } = await C.deriveKey(newP);
     masterKey = newKey;
-    entries = []; for (const d of decP) { const en = await encGeneric(d.src, F_PWD, d.src.algo, { logo: d.logo, category: d.src.category || 'personal' }); en.strength = C.checkStrength(d.src.password || ''); entries.push(en); }
+    sessionPassword = newP;
+    entries = []; for (const d of decP) { const en = await encGeneric(d.src, F_PWD, d.src.algo, { logo: d.logo, category: d.src.category || 'uncategorized' }); en.strength = C.checkStrength(d.src.password || ''); entries.push(en); }
     licenses = []; for (const d of decL) licenses.push(await encGeneric(d, F_LIC, d.algo));
     expresses = []; for (const d of decX) expresses.push(await encGeneric(d, F_EXP, d.algo));
     const verifier = await C.encrypt('AES-256', 'SECUREPASS_OK', masterKey);
@@ -848,7 +1298,7 @@
   /* =========================================================================
    * 智能粘贴识别
    * ========================================================================= */
-  // 字段别名映射：把各种导出格式的键名归一化
+  // 字段别名映射：把各种导出格式的键名归一化（密码条目）
   const PASTE_ALIAS = {
     platform: ['平台', '网站', '站点', '应用', '名称', 'platform', 'site', 'app', 'name', 'service', '网址', 'url'],
     account:  ['账号', '用户', '用户名', '登录名', '登录账号', 'account', 'username', 'user', 'login', 'uid'],
@@ -857,62 +1307,160 @@
     phone:    ['手机', '手机号', '手机号码', '电话', 'phone', 'mobile', 'tel'],
     note:     ['备注', '说明', '描述', 'note', 'remark', 'desc', 'comment']
   };
-  function normalizeKey(k) {
-    const s = String(k || '').trim().toLowerCase().replace(/^[\s\-*•·:：]+|[\s:：]+$/g, '');
-    for (const field of Object.keys(PASTE_ALIAS)) {
-      if (PASTE_ALIAS[field].some(a => a.toLowerCase() === s)) return field;
+  // 许可证字段别名
+  const PASTE_ALIAS_LIC = {
+    platform: ['平台', '网站', '站点', '应用', '名称', '服务', 'platform', 'site', 'app', 'name', 'service', '网址', 'url'],
+    apikey:   ['api密钥', 'api key', 'apikey', 'api_key', 'key', '密钥', 'secret key', '公钥'],
+    token:    ['令牌', 'token', 'access token', 'accesstoken', 'access_token', 'secret', 'bearer', '凭证'],
+    code:     ['激活码', '许可证', '序列号', '注册码', 'license', 'licence', 'serial', 'code', 'cdkey', 'key code'],
+    expire:   ['到期', '有效期', '到期日期', '过期时间', 'expire', 'expiry', 'expires', 'expiration', 'valid until', '截止日期'],
+    note:     ['备注', '说明', '描述', '用途', 'note', 'remark', 'desc', 'comment']
+  };
+  // 快递收件人字段别名
+  const PASTE_ALIAS_EXP = {
+    name:    ['收件人', '姓名', '名字', '联系人', 'name', 'receiver', 'fullname', 'contact'],
+    phone:   ['手机', '手机号', '手机号码', '电话', '联系电话', '联系方式', 'phone', 'mobile', 'tel', 'telephone'],
+    region:  ['地区', '所在地区', '省市区', '城市', 'region', 'area', 'city', 'province'],
+    address: ['地址', '详细地址', '收货地址', '街道', 'address', 'addr', 'street'],
+    tag:     ['标签', '分类', '标记', 'tag', 'label', 'type'],
+    note:    ['备注', '说明', '描述', '邮编', 'note', 'remark', 'desc', 'comment', 'zip', 'zipcode']
+  };
+  // 通用键名归一化
+  function normalizeKeyIn(k, alias) {
+    const s = String(k || '').trim().toLowerCase()
+      .replace(/^[\s\-*•·:：]+|[\s:：]+$/g, '')
+      .replace(/[\s_\-]+/g, ' ');
+    for (const field of Object.keys(alias)) {
+      if (alias[field].some(a => a.toLowerCase().replace(/[\s_\-]+/g, ' ') === s)) return field;
     }
     return null;
   }
-  function parseSmartPaste(text) {
-    const result = { platform: '', account: '', password: '', email: '', phone: '', note: '' };
+  function normalizeKey(k) { return normalizeKeyIn(k, PASTE_ALIAS); }
+
+  /**
+   * 通用智能拆分解析
+   * @param {string} text   粘贴的原始文本
+   * @param {object} alias  字段别名表
+   * @param {object} opts   { blankFields:[], autoEmail:bool }
+   * @returns {object} 解析出的字段对象
+   */
+  function parseWithAlias(text, alias, opts) {
+    opts = opts || {};
+    const result = {};
+    (opts.blankFields || Object.keys(alias)).forEach(f => { result[f] = ''; });
     const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const leftovers = [];
-    // 第一遍：按 key: value / key=value / key 为 value 解析
+
+    // 第一遍：key: value / key=value / key 为 value
     for (const line of lines) {
-      let m = line.match(/^\s*([^:：=]{1,20})\s*[:：=]\s*(.+)$/);
+      const m = line.match(/^\s*([^:：=]{1,24})\s*[:：=]\s*(.+)$/);
       if (m) {
-        const field = normalizeKey(m[1]);
-        const value = m[2].trim();
-        if (field) { if (!result[field]) result[field] = value; continue; }
+        const field = normalizeKeyIn(m[1], alias);
+        if (field) {
+          const value = m[2].trim();
+          if (!result[field]) { result[field] = value; continue; }
+        }
       }
       leftovers.push(line);
     }
-    // 第二遍：从剩余行中自动识别邮箱 / 手机号 / URL 域名
+
+    // 第二遍：从残留行中自动识别（邮箱 / 手机号 / URL / 纯数字日期）
     for (const line of leftovers) {
-      if (!result.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(line)) { result.email = line; continue; }
-      if (!result.phone && /^(\+?\d[\d\s\-()]{6,}\d)$/.test(line)) { result.phone = line.replace(/\s/g, ''); continue; }
-      const urlm = line.match(/https?:\/\/([^\/\s?]+)/i);
-      if (urlm && !result.platform) { result.platform = urlm[1].replace(/^www\./i, ''); continue; }
-      // 未识别的短行归入备注
-      if (line.length > 1) result.note = result.note ? result.note + '；' + line : line;
+      let used = false;
+      if (!result.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(line)) { result.email = line; used = true; }
+      else if (!result.phone && /^(\+?\d[\d\s\-()]{6,}\d)$/.test(line)) { result.phone = line.replace(/\s/g, ''); used = true; }
+      if (!used) {
+        const urlm = line.match(/https?:\/\/([^\/\s?]+)/i);
+        if (urlm && !result.platform) { result.platform = urlm[1].replace(/^www\./i, ''); used = true; }
+      }
+      // 形如 2027-01-01 / 2027/01/01 / 2027年1月1日 的日期
+      if (!used && result.expire === '' && /\b(20\d{2})[-\/年.](\d{1,2})[-\/月.](\d{1,2})/.test(line)) {
+        const dm = line.match(/\b(20\d{2})[-\/年.](\d{1,2})[-\/月.](\d{1,2})/);
+        result.expire = `${dm[1]}-${String(dm[2]).padStart(2, '0')}-${String(dm[3]).padStart(2, '0')}`;
+        used = true;
+      }
+      if (!used && line.length > 1) {
+        if ('address' in result && !result.address && /\d/.test(line) && line.length >= 6) {
+          result.address = line;
+        } else if ('account' in result) {
+          // 密码库：单行且无字段名的内容，猜为账号
+          if (!result.account && !/[\s]{2,}/.test(line) && line.length <= 40) result.account = line;
+          else result.note = result.note ? result.note + '；' + line : line;
+        } else {
+          result.note = result.note ? result.note + '；' + line : line;
+        }
+      }
     }
-    // 第三遍：若账号填了邮箱而邮箱为空，自动同步
-    if (!result.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result.account)) result.email = result.account;
+
+    // 第三遍：账号为邮箱时同步邮箱字段
+    if (opts.autoEmail && !result.email && result.account && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(result.account)) {
+      result.email = result.account;
+    }
     return result;
   }
+
+  function parseSmartPaste(text) {
+    return parseWithAlias(text, PASTE_ALIAS, { autoEmail: true, blankFields: ['platform','account','password','email','phone','note'] });
+  }
+
+  /**
+   * 把解析结果写入表单（已有值不覆盖，避免误删手填内容）
+   */
+  function fillPasteResult(r, prefix, fields, hintEl, after) {
+    let filled = 0;
+    fields.forEach(k => {
+      const el = $(prefix + k);
+      if (el && r[k] && !el.value.trim()) { el.value = r[k]; filled++; }
+    });
+    if (after) after(r, filled);
+    if (hintEl) hintEl.textContent = filled ? `已识别并填充 ${filled} 个字段` : '未识别到新字段，请检查格式';
+    toast(filled ? `已识别填充 ${filled} 个字段` : '未识别到字段');
+    return filled;
+  }
+
   function applySmartPaste() {
     const text = $('f_pasteText').value.trim();
     if (!text) { toast('请先粘贴内容'); return; }
     const r = parseSmartPaste(text);
-    const fields = ['platform','account','password','email','phone','note'];
-    let filled = 0;
-    fields.forEach(k => {
-      const el = $('f_' + k);
-      if (el && r[k]) {
-        // 已有值时不覆盖，避免误删用户手填内容
-        if (!el.value.trim()) { el.value = r[k]; filled++; }
+    fillPasteResult(r, 'f_', ['platform','account','password','email','phone','note'], $('f_pasteHint'), rr => {
+      updateFieldStrength();
+      if (rr.platform) {
+        setLogoPreview('', rr.platform.trim().charAt(0).toUpperCase());
+        autoFetchIcon(rr.platform); // 有平台名时自动尝试拉取图标
       }
     });
-    updateFieldStrength();
-    if (r.platform) {
-      const letter = r.platform.trim().charAt(0).toUpperCase();
-      setLogoPreview('', letter);
-      // 有平台名时自动尝试拉取图标
-      autoFetchIcon(r.platform);
-    }
-    $('f_pasteHint').textContent = filled ? `已识别并填充 ${filled} 个字段` : '未识别到新字段，请检查格式';
-    toast(filled ? `已识别填充 ${filled} 个字段` : '未识别到字段');
+  }
+
+  /* ---------------- 许可证智能粘贴 ---------------- */
+  function applyPasteLic() {
+    const text = $('l_pasteText').value.trim();
+    if (!text) { toast('请先粘贴内容'); return; }
+    const r = parseWithAlias(text, PASTE_ALIAS_LIC, {
+      blankFields: ['platform','apikey','token','code','expire','note']
+    });
+    fillPasteResult(r, 'l_', ['platform','apikey','token','code','expire','note'], $('l_pasteHint'));
+  }
+
+  /* ---------------- 收件人智能粘贴 ---------------- */
+  function applyPasteExp() {
+    const text = $('x_pasteText').value.trim();
+    if (!text) { toast('请先粘贴内容'); return; }
+    const r = parseWithAlias(text, PASTE_ALIAS_EXP, {
+      blankFields: ['name','phone','region','address','tag','note']
+    });
+    fillPasteResult(r, 'x_', ['name','phone','region','address','tag','note'], $('x_pasteHint'));
+  }
+
+  /* ---------------- 智能粘贴面板展开/收起 ---------------- */
+  function bindPastePanel(toggleId, bodyId) {
+    const t = $(toggleId), b = $(bodyId);
+    if (!t || !b) return;
+    t.onclick = () => {
+      const open = b.style.display === 'none';
+      b.style.display = open ? 'flex' : 'none';
+      t.textContent = open ? '收起 ▴' : '展开 ▾';
+      if (open) { const ta = b.querySelector('textarea'); if (ta) setTimeout(() => ta.focus(), 60); }
+    };
   }
 
   /* =========================================================================
@@ -973,15 +1521,25 @@
     $('lockInput2').addEventListener('keydown', e => { if (e.key === 'Enter') handleUnlock(); });
     $('lockNowBtn').onclick = lockNow;
 
-    // 导航
+    // 导航（密码库点击需兼顾「切换页面」与「展开/收起子菜单」两种意图）
     document.querySelectorAll('.nav-item').forEach(nav => {
       nav.onclick = () => {
+        const page = nav.dataset.page;
+        const wasActive = nav.classList.contains('active');
+
+        // 点击已激活的「密码库」：仅切换子菜单展开状态，不重置页面
+        if (page === 'vault' && wasActive) {
+          $('vaultSubmenu').classList.toggle('collapsed');
+          $('vaultCaret').classList.toggle('collapsed');
+          return;
+        }
+
         document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
         nav.classList.add('active');
-        const page = nav.dataset.page;
         document.querySelectorAll('.page').forEach(p => p.classList.remove('show'));
         $('page-' + page).classList.add('show');
-        // 进入密码库时展开二级菜单，离开时收起
+
+        // 进入密码库时展开二级菜单，切到其它页面时收起
         if (page === 'vault') {
           $('vaultSubmenu').classList.remove('collapsed');
           $('vaultCaret').classList.remove('collapsed');
@@ -994,21 +1552,6 @@
       };
     });
 
-    // 密码库二级菜单折叠开关（点击"密码库"文字时切换）
-    const vaultNav = document.querySelector('.nav-item[data-page="vault"]');
-    if (vaultNav) {
-      vaultNav.addEventListener('click', e => {
-        // 仅在已 active 时点击才折叠，避免与导航逻辑冲突
-        if (vaultNav.dataset._wasActive === '1') {
-          $('vaultSubmenu').classList.toggle('collapsed');
-          $('vaultCaret').classList.toggle('collapsed');
-        }
-        vaultNav.dataset._wasActive = '1';
-        document.querySelectorAll('.nav-item:not([data-page="vault"])').forEach(n => {
-          n.addEventListener('click', () => { vaultNav.dataset._wasActive = '0'; }, { once: true });
-        });
-      });
-    }
     $('addCatBtn').onclick = addCategory;
 
     // 作者链接（用系统浏览器打开）
@@ -1044,6 +1587,12 @@
     };
     $('f_pasteParse').onclick = applySmartPaste;
     $('f_pasteClear').onclick = () => { $('f_pasteText').value = ''; $('f_pasteHint').textContent = '支持「字段：值」、key=value、邮箱/手机号自动识别'; };
+    bindPastePanel('l_pasteToggle', 'l_pasteBody');
+    $('l_pasteParse').onclick = applyPasteLic;
+    $('l_pasteClear').onclick = () => { $('l_pasteText').value = ''; $('l_pasteHint').textContent = '支持「字段：值」、key=value、日期自动识别'; };
+    bindPastePanel('x_pasteToggle', 'x_pasteBody');
+    $('x_pasteParse').onclick = applyPasteExp;
+    $('x_pasteClear').onclick = () => { $('x_pasteText').value = ''; $('x_pasteHint').textContent = '支持「字段：值」、key=value、地址自动识别'; };
 
     // 自动拉取图标
     $('f_fetchIcon').onclick = () => {
@@ -1057,6 +1606,25 @@
       if (c) $('f_category').value = c.id;
     };
     $('f_genBtn').onclick = () => { $('f_password').value = C.generatePassword('random', { length: 16, upper: 1, lower: 1, digits: 1, symbols: 1 }); updateFieldStrength(); };
+    // 密码显隐切换（编辑弹窗）
+    $('f_pwdEye').onclick = () => {
+      const input = $('f_password');
+      const hidden = input.type === 'password';
+      input.type = hidden ? 'text' : 'password';
+      $('f_pwdEye').classList.toggle('on', hidden);
+      $('f_pwdEye').title = hidden ? '隐藏密码' : '显示密码';
+    };
+    // 许可证密钥字段显隐切换
+    document.querySelectorAll('[data-eye-for]').forEach(btn => {
+      btn.onclick = () => {
+        const input = $(btn.getAttribute('data-eye-for'));
+        if (!input) return;
+        const hidden = input.type === 'password';
+        input.type = hidden ? 'text' : 'password';
+        btn.classList.toggle('on', hidden);
+        btn.title = hidden ? '隐藏' : '显示';
+      };
+    });
     $('f_logoPreview').onclick = () => $('f_logoFile').click();
     $('f_logoUpload').onclick = () => $('f_logoFile').click();
     $('f_logoClear').onclick = () => setLogoPreview('', ($('f_platform').value.trim().charAt(0) || '?').toUpperCase());
@@ -1106,6 +1674,36 @@
     $('importBtn').onclick = () => $('importFile').click();
     $('importFile').onchange = e => { if (e.target.files[0]) importBackup(e.target.files[0]); };
     $('clearBtn').onclick = clearAll;
+
+    // 浏览器密码 CSV 导入
+    $('csvImportBtn').onclick = () => $('csvFile').click();
+    $('csvFile').onchange = e => {
+      const f = e.target.files[0];
+      if (f) importBrowserCsv(f);
+      e.target.value = '';   // 允许重复选择同一文件
+    };
+
+    // 加密 Excel 离线备份
+    $('xlExportBtn').onclick = exportEncryptedXlsx;
+    $('xlOpenFolderBtn').onclick = () => { if (lastExportPath && window.spAPI) window.spAPI.showItemInFolder(lastExportPath); };
+    $('xlPwdEye').onclick = () => {
+      const input = $('xlPwd');
+      const hidden = input.type === 'password';
+      input.type = hidden ? 'text' : 'password';
+      $('xlPwdEye').classList.toggle('on', hidden);
+    };
+    // 勾选「复用主密码」时禁用独立密码输入，反之启用
+    const syncXlPwdState = () => {
+      const useMaster = $('xlUseMaster').checked;
+      $('xlPwd').disabled = useMaster;
+      $('xlPwd').placeholder = useMaster ? '将复用当前登录主密码' : '设置该 Excel 文件的打开密码';
+      if (useMaster) $('xlPwd').value = '';
+      $('xlHint').textContent = useMaster
+        ? '默认文件名：密码备份_年月日.xlsx（打开密码 = 当前主密码）'
+        : '默认文件名：密码备份_年月日.xlsx（使用独立打开密码）';
+    };
+    $('xlUseMaster').onchange = syncXlPwdState;
+    syncXlPwdState();
 
     document.addEventListener('keydown', e => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l' && $('app').classList.contains('show')) {

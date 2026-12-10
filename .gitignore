@@ -3,6 +3,9 @@ node_modules/
 
 # 构建产物与安装包
 dist/
+dist2/
+dist3/
+dist4/
 out/
 release/
 *.dmg
@@ -34,3 +37,4 @@ npm-debug.log*
 *.sqlite3
 vault*.json
 backup*.json
+密码备份*.xlsx

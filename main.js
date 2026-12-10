@@ -3,11 +3,19 @@
 const { app, BrowserWindow, Menu, shell, dialog, ipcMain } = require('electron');
 const https = require('https');
 const path = require('path');
+const fs = require('fs');
 
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
 
 let mainWindow = null;
+
+// 默认备份文件名：密码备份_YYYY-MM-DD.xlsx
+function defaultBackupName() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return `密码备份_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.xlsx`;
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -54,6 +62,113 @@ ipcMain.handle('shell:openExternal', async (_e, url) => {
 });
 
 ipcMain.handle('app:platform', () => process.platform);
+
+/* ---------------- 加密 Excel 离线备份 ---------------- */
+// 生成 xlsx（内存 Buffer）→ 用 officecrypto-tool 做 Excel 内置文档加密 → 写盘
+// 全程本机完成，不发起任何网络请求
+ipcMain.handle('backup:exportXlsx', async (_e, payload) => {
+  const { rows, sheetName, password, defaultName, headers } = payload || {};
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: false, stage: 'data', message: '没有可导出的数据' };
+  }
+  if (!password) {
+    return { ok: false, stage: 'password', message: '缺少备份打开密码' };
+  }
+
+  // 1) 让用户选择保存位置
+  let savePath;
+  try {
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: '导出加密 Excel 备份',
+      defaultPath: path.join(app.getPath('documents'), defaultName || defaultBackupName()),
+      filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation']
+    });
+    if (res.canceled || !res.filePath) return { ok: false, stage: 'cancel', message: '已取消导出' };
+    savePath = res.filePath.toLowerCase().endsWith('.xlsx') ? res.filePath : res.filePath + '.xlsx';
+  } catch (err) {
+    return { ok: false, stage: 'dialog', message: '无法打开保存对话框：' + err.message };
+  }
+
+  // 2) 生成明文 xlsx（内存中）
+  let plainBuf;
+  try {
+    const ExcelJS = require('exceljs');
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'SecurePass';
+    wb.created = new Date();
+    const ws = wb.addWorksheet(sheetName || '账号备份', {
+      views: [{ state: 'frozen', ySplit: 1 }]
+    });
+
+    const cols = headers || [];
+    ws.columns = cols.map(c => ({ header: c.header, key: c.key, width: c.width || 20 }));
+    // 表头样式
+    ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2F74D0' } };
+    ws.getRow(1).alignment = { vertical: 'middle', horizontal: 'center' };
+    ws.getRow(1).height = 22;
+
+    rows.forEach(r => ws.addRow(r));
+    // 所有单元格按文本显示，避免密码里的 = + - @ 被当成公式
+    ws.eachRow((row, i) => {
+      if (i === 1) return;
+      row.eachCell(cell => {
+        cell.numFmt = '@';
+        cell.alignment = { vertical: 'middle', wrapText: false };
+      });
+    });
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: Math.max(cols.length, 1) } };
+
+    plainBuf = await wb.xlsx.writeBuffer();
+  } catch (err) {
+    return { ok: false, stage: 'build', message: '生成表格失败：' + err.message };
+  }
+
+  // 3) Excel 内置文档加密（ECMA-376 agile encryption）
+  let encBuf;
+  try {
+    const officeCrypto = require('officecrypto-tool');
+    encBuf = await officeCrypto.encrypt(plainBuf, { password });
+    if (!encBuf || !encBuf.length) throw new Error('加密结果为空');
+  } catch (err) {
+    return { ok: false, stage: 'encrypt', message: '文档加密失败：' + err.message };
+  }
+
+  // 4) 写盘（区分占用 / 权限 / 磁盘空间等异常）
+  try {
+    fs.writeFileSync(savePath, encBuf);
+  } catch (err) {
+    const map = {
+      EACCES: '没有写入权限，请换一个保存位置（如「下载」文件夹）',
+      EPERM: '文件被系统或其它程序占用，请关闭 Excel 后重试',
+      EBUSY: '文件正被其它程序占用，请关闭该文件后重试',
+      ENOSPC: '磁盘空间不足，请清理后重试',
+      EROFS: '目标磁盘为只读，请换一个位置'
+    };
+    return {
+      ok: false,
+      stage: 'write',
+      code: err.code || '',
+      message: (map[err.code] || '写入文件失败：' + err.message)
+    };
+  }
+
+  return {
+    ok: true,
+    path: savePath,
+    name: path.basename(savePath),
+    bytes: encBuf.length,
+    plainBytes: plainBuf.length,
+    count: rows.length
+  };
+});
+
+// 导出后在文件管理器中定位文件
+ipcMain.handle('shell:showItemInFolder', async (_e, p) => {
+  try { if (p && fs.existsSync(p)) { shell.showItemInFolder(p); return true; } return false; }
+  catch { return false; }
+});
 
 // 自动拉取平台图标：优先 duckduckgo favicon 服务，失败回退站点 /favicon.ico
 // 只按域名请求公开图标，不上传任何用户数据

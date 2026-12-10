@@ -9,5 +9,9 @@ contextBridge.exposeInMainWorld('spAPI', {
   // 用系统默认浏览器打开外链
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   // 当前平台
-  platform: () => ipcRenderer.invoke('app:platform')
+  platform: () => ipcRenderer.invoke('app:platform'),
+  // 导出加密 Excel 备份（本机生成 + 本机加密 + 本机写盘，无网络）
+  exportXlsx: (payload) => ipcRenderer.invoke('backup:exportXlsx', payload),
+  // 在文件管理器中定位导出文件
+  showItemInFolder: (p) => ipcRenderer.invoke('shell:showItemInFolder', p)
 });
